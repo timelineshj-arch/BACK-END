@@ -1,0 +1,48 @@
+import { DocumentCategory, DocumentEntityType } from "@prisma/client";
+import { z } from "zod";
+
+const isoDateOptional = z
+  .string()
+  .trim()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, "Date must be YYYY-MM-DD")
+  .optional()
+  .or(z.literal(""));
+
+export const documentIdParamSchema = z.object({
+  id: z.string().uuid("Invalid document ID"),
+});
+
+export const uploadDocumentBodySchema = z
+  .object({
+    entityType: z.nativeEnum(DocumentEntityType),
+    companyId: z.string().uuid("Invalid company ID").optional(),
+    employeeId: z.string().uuid("Invalid employee ID").optional(),
+    category: z.nativeEnum(DocumentCategory),
+    issueDate: isoDateOptional,
+    expiryDate: isoDateOptional,
+    replaceExisting: z
+      .union([z.boolean(), z.enum(["true", "false"])])
+      .optional()
+      .transform((val) => val === true || val === "true"),
+  })
+  .superRefine((data, ctx) => {
+    if (data.entityType === "COMPANY" && !data.companyId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "companyId is required for COMPANY documents",
+        path: ["companyId"],
+      });
+    }
+    if (data.entityType === "EMPLOYEE" && !data.employeeId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "employeeId is required for EMPLOYEE documents",
+        path: ["employeeId"],
+      });
+    }
+  });
+
+export const replaceDocumentBodySchema = z.object({
+  issueDate: isoDateOptional,
+  expiryDate: isoDateOptional,
+});

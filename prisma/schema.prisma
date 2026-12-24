@@ -1,0 +1,401 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum AdminRole {
+  SUPER_ADMIN
+  NORMAL_ADMIN
+}
+
+enum DocumentEntityType {
+  COMPANY
+  EMPLOYEE
+}
+
+enum DocumentCategory {
+  TRADE_LICENCE
+  E_CHANNEL
+  ESTABLISHMENT_CARD
+  TENANCY
+  LABOUR_CARD
+  EMIRATES_ID
+  PASSPORT
+  RESIDENCY
+  PHOTO
+  OTHER
+}
+
+enum CloudinaryResourceType {
+  IMAGE
+  RAW
+}
+
+enum CompletionStatus {
+  pending
+  complete
+}
+
+enum WorkStatus {
+  under_process
+  returned_to_modify
+  rejected
+  approved
+}
+
+enum WorkHistoryAction {
+  CREATED
+  UPDATED
+  COMPLETED
+  STATUS_CHANGED
+  DELETED
+  MIGRATED
+}
+
+enum NotificationEntityType {
+  COMPANY
+  EMPLOYEE
+}
+
+enum NotificationMilestone {
+  DAYS_30
+  DAYS_7
+  DAY_1
+  EXPIRY_DAY
+  EXPIRED
+}
+
+enum NotificationSeverity {
+  INFO
+  WARNING
+  CRITICAL
+  EXPIRED
+}
+
+enum NotificationStatus {
+  ACTIVE
+  OBSOLETE
+}
+
+model Admin {
+  id              String            @id @default(uuid()) @db.Uuid
+  name            String
+  email           String            @unique
+  passwordHash    String            @map("password_hash")
+  role            AdminRole         @default(NORMAL_ADMIN)
+  isActive        Boolean           @default(true) @map("is_active")
+  createdDate     DateTime          @default(now()) @map("created_date")
+  updatedDate     DateTime          @updatedAt @map("updated_date")
+  createdBy       String            @map("created_by")
+  latestUpdatedBy String            @map("latest_updated_by")
+
+  permissions   AdminPermission[]
+  refreshTokens RefreshToken[]
+  workHistories WorkHistory[]
+  auditLogs     AuditLog[]
+
+  @@index([role])
+  @@index([isActive])
+  @@map("admins")
+}
+
+model AdminPermission {
+  id              String   @id @default(uuid()) @db.Uuid
+  adminId         String   @map("admin_id") @db.Uuid
+  permission      String
+  createdDate     DateTime @default(now()) @map("created_date")
+  updatedDate     DateTime @updatedAt @map("updated_date")
+  createdBy       String   @map("created_by")
+  latestUpdatedBy String   @map("latest_updated_by")
+
+  admin Admin @relation(fields: [adminId], references: [id], onDelete: Cascade)
+
+  @@unique([adminId, permission])
+  @@index([adminId])
+  @@map("admin_permissions")
+}
+
+model RefreshToken {
+  id              String    @id @default(uuid()) @db.Uuid
+  adminId         String    @map("admin_id") @db.Uuid
+  tokenHash       String    @unique @map("token_hash")
+  expiresAt       DateTime  @map("expires_at")
+  revokedAt       DateTime? @map("revoked_at")
+  userAgent       String?   @map("user_agent")
+  ipAddress       String?   @map("ip_address")
+  createdDate     DateTime  @default(now()) @map("created_date")
+  updatedDate     DateTime  @updatedAt @map("updated_date")
+  createdBy       String    @map("created_by")
+  latestUpdatedBy String    @map("latest_updated_by")
+
+  admin Admin @relation(fields: [adminId], references: [id], onDelete: Cascade)
+
+  @@index([adminId])
+  @@index([expiresAt])
+  @@map("refresh_tokens")
+}
+
+model Company {
+  id                    String    @id @default(uuid()) @db.Uuid
+  name                  String
+  email                 String?
+  phone                 String?
+  alternativePhone      String?   @map("alternative_phone")
+  issueDate             DateTime? @map("issue_date") @db.Date
+  expiryDate            DateTime? @map("expiry_date") @db.Date
+  tradeLicenceDate      DateTime? @map("trade_licence_date") @db.Date
+  eChannelDate          DateTime? @map("e_channel_date") @db.Date
+  establishmentCardDate DateTime? @map("establishment_card_date") @db.Date
+  tenancyDate           DateTime? @map("tenancy_date") @db.Date
+  isDeleted             Boolean   @default(false) @map("is_deleted")
+  deletedAt             DateTime? @map("deleted_at")
+  deletedBy             String?   @map("deleted_by")
+  createdDate           DateTime  @default(now()) @map("created_date")
+  updatedDate           DateTime  @updatedAt @map("updated_date")
+  createdBy             String    @map("created_by")
+  latestUpdatedBy       String    @map("latest_updated_by")
+
+  owners           CompanyOwner[]
+  additionalFields CompanyAdditionalField[]
+  employees        Employee[]
+  documents        Document[]
+  works            Work[]
+  notifications    Notification[]
+
+  @@index([name])
+  @@index([isDeleted])
+  @@index([expiryDate])
+  @@index([tradeLicenceDate])
+  @@map("companies")
+}
+
+model CompanyOwner {
+  id              String   @id @default(uuid()) @db.Uuid
+  companyId       String   @map("company_id") @db.Uuid
+  name            String
+  phone           String?
+  email           String?
+  emiratesId      String?  @map("emirates_id")
+  isDeleted       Boolean  @default(false) @map("is_deleted")
+  createdDate     DateTime @default(now()) @map("created_date")
+  updatedDate     DateTime @updatedAt @map("updated_date")
+  createdBy       String   @map("created_by")
+  latestUpdatedBy String   @map("latest_updated_by")
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId])
+  @@index([isDeleted])
+  @@map("company_owners")
+}
+
+model CompanyAdditionalField {
+  id              String   @id @default(uuid()) @db.Uuid
+  companyId       String   @map("company_id") @db.Uuid
+  fieldName       String   @map("field_name")
+  fieldValue      String   @map("field_value")
+  createdDate     DateTime @default(now()) @map("created_date")
+  updatedDate     DateTime @updatedAt @map("updated_date")
+  createdBy       String   @map("created_by")
+  latestUpdatedBy String   @map("latest_updated_by")
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId])
+  @@map("company_additional_fields")
+}
+
+model Employee {
+  id               String    @id @default(uuid()) @db.Uuid
+  companyId        String    @map("company_id") @db.Uuid
+  name             String
+  email            String?
+  phone            String?
+  issueDate        DateTime? @map("issue_date") @db.Date
+  expiryDate       DateTime? @map("expiry_date") @db.Date
+  labourCardNumber String?   @map("labour_card_number")
+  emiratesIdNumber String?   @map("emirates_id_number")
+  isDeleted        Boolean   @default(false) @map("is_deleted")
+  deletedAt        DateTime? @map("deleted_at")
+  deletedBy        String?   @map("deleted_by")
+  createdDate      DateTime  @default(now()) @map("created_date")
+  updatedDate      DateTime  @updatedAt @map("updated_date")
+  createdBy        String    @map("created_by")
+  latestUpdatedBy  String    @map("latest_updated_by")
+
+  company       Company        @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  documents     Document[]
+  notifications Notification[]
+
+  @@index([companyId])
+  @@index([name])
+  @@index([isDeleted])
+  @@index([expiryDate])
+  @@map("employees")
+}
+
+model Document {
+  id                 String                 @id @default(uuid()) @db.Uuid
+  entityType         DocumentEntityType     @map("entity_type")
+  companyId          String?                @map("company_id") @db.Uuid
+  employeeId         String?                @map("employee_id") @db.Uuid
+  category           DocumentCategory
+  cloudinaryPublicId String                 @map("cloudinary_public_id")
+  resourceType       CloudinaryResourceType @map("resource_type")
+  originalFilename   String                 @map("original_filename")
+  mimeType           String                 @map("mime_type")
+  fileSize           Int                    @map("file_size")
+  secureUrl          String                 @map("secure_url")
+  issueDate          DateTime?              @map("issue_date") @db.Date
+  expiryDate         DateTime?              @map("expiry_date") @db.Date
+  isDeleted          Boolean                @default(false) @map("is_deleted")
+  deletedAt          DateTime?              @map("deleted_at")
+  deletedBy          String?                @map("deleted_by")
+  createdDate        DateTime               @default(now()) @map("created_date")
+  updatedDate        DateTime               @updatedAt @map("updated_date")
+  createdBy          String                 @map("created_by")
+  latestUpdatedBy    String                 @map("latest_updated_by")
+
+  company       Company?       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  employee      Employee?      @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  notifications Notification[]
+
+  @@index([entityType])
+  @@index([companyId])
+  @@index([employeeId])
+  @@index([category])
+  @@index([companyId, category])
+  @@index([employeeId, category])
+  @@index([expiryDate])
+  @@index([isDeleted])
+  @@map("documents")
+}
+
+model Work {
+  id               String           @id @default(uuid()) @db.Uuid
+  legacyClientId   String?          @unique @map("legacy_client_id")
+  companyId        String           @map("company_id") @db.Uuid
+  description      String
+  todoDate         DateTime         @map("todo_date") @db.Date
+  completionStatus CompletionStatus @default(pending) @map("completion_status")
+  status           WorkStatus       @default(under_process)
+  completedAt      DateTime?        @map("completed_at")
+  completedBy      String?          @map("completed_by")
+  isDeleted        Boolean          @default(false) @map("is_deleted")
+  deletedAt        DateTime?        @map("deleted_at")
+  deletedBy        String?          @map("deleted_by")
+  createdDate      DateTime         @default(now()) @map("created_date")
+  updatedDate      DateTime         @updatedAt @map("updated_date")
+  createdBy        String           @map("created_by")
+  latestUpdatedBy  String           @map("latest_updated_by")
+
+  company Company       @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  history WorkHistory[]
+
+  @@index([companyId])
+  @@index([todoDate])
+  @@index([completionStatus])
+  @@index([status])
+  @@index([isDeleted])
+  @@map("works")
+}
+
+model WorkHistory {
+  id                 String            @id @default(uuid()) @db.Uuid
+  workId             String            @map("work_id") @db.Uuid
+  action             WorkHistoryAction
+  oldValues          Json?             @map("old_values")
+  newValues          Json?             @map("new_values")
+  performedByAdminId String?           @map("performed_by_admin_id") @db.Uuid
+  performedByEmail   String            @map("performed_by_email")
+  createdDate        DateTime          @default(now()) @map("created_date")
+  updatedDate        DateTime          @updatedAt @map("updated_date")
+  createdBy          String            @map("created_by")
+  latestUpdatedBy    String            @map("latest_updated_by")
+
+  work  Work   @relation(fields: [workId], references: [id], onDelete: Cascade)
+  admin Admin? @relation(fields: [performedByAdminId], references: [id], onDelete: SetNull)
+
+  @@index([workId])
+  @@index([createdDate])
+  @@map("work_histories")
+}
+
+model Notification {
+  id               String                 @id @default(uuid()) @db.Uuid
+  dedupKey         String                 @unique @map("dedup_key")
+  entityType       NotificationEntityType @map("entity_type")
+  companyId        String?                @map("company_id") @db.Uuid
+  employeeId       String?                @map("employee_id") @db.Uuid
+  documentId       String?                @map("document_id") @db.Uuid
+  documentCategory String                 @map("document_category")
+  documentLabel    String                 @map("document_label")
+  milestone        NotificationMilestone
+  severity         NotificationSeverity
+  title            String
+  message          String
+  expiryDate       DateTime               @map("expiry_date") @db.Date
+  daysRemaining    Int                    @map("days_remaining")
+  isRead           Boolean                @default(false) @map("is_read")
+  readAt           DateTime?              @map("read_at")
+  readBy           String?                @map("read_by")
+  status           NotificationStatus     @default(ACTIVE)
+  createdDate      DateTime               @default(now()) @map("created_date")
+  updatedDate      DateTime               @updatedAt @map("updated_date")
+  createdBy        String                 @map("created_by")
+  latestUpdatedBy  String                 @map("latest_updated_by")
+
+  company  Company?  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  employee Employee? @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  document Document? @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@index([entityType])
+  @@index([companyId])
+  @@index([employeeId])
+  @@index([milestone])
+  @@index([severity])
+  @@index([status])
+  @@index([isRead])
+  @@index([expiryDate])
+  @@map("notifications")
+}
+
+model CronJobLock {
+  jobName     String    @id @map("job_name")
+  lockedUntil DateTime  @map("locked_until")
+  lastRunAt   DateTime? @map("last_run_at")
+  lastStatus  String?   @map("last_status")
+  createdDate DateTime  @default(now()) @map("created_date")
+  updatedDate DateTime  @updatedAt @map("updated_date")
+  createdBy   String    @map("created_by")
+  latestUpdatedBy String @map("latest_updated_by")
+
+  @@map("cron_job_locks")
+}
+
+model AuditLog {
+  id              String   @id @default(uuid()) @db.Uuid
+  adminId         String?  @map("admin_id") @db.Uuid
+  adminEmail      String   @map("admin_email")
+  action          String
+  entityType      String   @map("entity_type")
+  entityId        String   @map("entity_id")
+  oldValues       Json?    @map("old_values")
+  newValues       Json?    @map("new_values")
+  ipAddress       String?  @map("ip_address")
+  createdDate     DateTime @default(now()) @map("created_date")
+  updatedDate     DateTime @updatedAt @map("updated_date")
+  createdBy       String   @map("created_by")
+  latestUpdatedBy String   @map("latest_updated_by")
+
+  admin Admin? @relation(fields: [adminId], references: [id], onDelete: SetNull)
+
+  @@index([entityType, entityId])
+  @@index([adminId])
+  @@index([createdDate])
+  @@map("audit_logs")
+}
