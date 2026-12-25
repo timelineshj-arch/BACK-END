@@ -1,7 +1,7 @@
 import { DocumentCategory, DocumentEntityType, Prisma } from "@prisma/client";
 import { prisma } from "../config/prisma";
 import { AppError, BadRequestError, NotFoundError } from "../utils/errors";
-import { parseOptionalDateOnly } from "../utils/date";
+import { formatDateOnly, parseOptionalDateOnly } from "../utils/date";
 import { validateUploadedFile } from "../utils/fileValidation";
 import { recordAuditLog } from "../utils/audit";
 import { serializeDocument } from "../utils/serializers";
@@ -10,10 +10,16 @@ import {
   getSignedCloudinaryAccessUrl,
   uploadBufferToCloudinary,
 } from "./cloudinary.service";
+import { updateCompanyEChannelDates } from "./company.service";
 import {
   markObsoleteNotificationsForTarget,
   scheduleBackgroundExpirySync,
 } from "./expiry.service";
+
+const CATEGORIES_WITHOUT_DATES = new Set<DocumentCategory>([
+  "PHOTO",
+  "CONTRACT",
+]);
 
 const COMPANY_CATEGORY_DATE_FIELD: Partial<
   Record<
@@ -32,17 +38,33 @@ async function syncCompanyCategoryDate(
   companyId: string,
   category: DocumentCategory,
   expiryDate: Date | null,
-  actorEmail: string
+  actorEmail: string,
+  syncNull = false,
+  issueDate?: Date | null
 ): Promise<void> {
   const dateField = COMPANY_CATEGORY_DATE_FIELD[category];
-  if (!dateField || !expiryDate) return;
+  if (!dateField) return;
+
+  const data: Prisma.CompanyUpdateInput = {
+    latestUpdatedBy: actorEmail,
+  };
+  let hasUpdate = false;
+
+  if (expiryDate || syncNull) {
+    data[dateField] = expiryDate;
+    hasUpdate = true;
+  }
+
+  if (category === "E_CHANNEL" && issueDate !== undefined && (issueDate || syncNull)) {
+    data.eChannelIssueDate = issueDate;
+    hasUpdate = true;
+  }
+
+  if (!hasUpdate) return;
 
   await tx.company.update({
     where: { id: companyId },
-    data: {
-      [dateField]: expiryDate,
-      latestUpdatedBy: actorEmail,
-    },
+    data,
   });
 }
 
@@ -61,12 +83,29 @@ export async function uploadDocument(
   ipAddress?: string
 ) {
   if (!file) {
+    if (
+      body.entityType === "COMPANY" &&
+      body.category === "E_CHANNEL" &&
+      body.companyId
+    ) {
+      const updated = await updateCompanyEChannelDates(
+        actor,
+        body.companyId,
+        {
+          issueDate: body.issueDate ?? null,
+          expiryDate: body.expiryDate ?? null,
+        },
+        ipAddress
+      );
+      return updated.document;
+    }
     throw new BadRequestError("No document file provided");
   }
 
   const validatedFile = validateUploadedFile(file);
-  const issueDate = parseOptionalDateOnly(body.issueDate);
-  const expiryDate = parseOptionalDateOnly(body.expiryDate);
+  const skipDates = CATEGORIES_WITHOUT_DATES.has(body.category);
+  const issueDate = skipDates ? null : parseOptionalDateOnly(body.issueDate);
+  const expiryDate = skipDates ? null : parseOptionalDateOnly(body.expiryDate);
 
   let resolvedCompanyId: string | null = null;
   let resolvedEmployeeId: string | null = null;
@@ -233,14 +272,127 @@ export async function uploadDocument(
   return serializeDocument(createdDoc);
 }
 
+export async function updateDocumentMetadataById(
+  actor: { id: string; email: string },
+  documentId: string,
+  body: { issueDate?: string | null; expiryDate?: string | null },
+  ipAddress?: string
+) {
+  const existing = await getActiveDocumentOrThrow(documentId);
+
+  if (CATEGORIES_WITHOUT_DATES.has(existing.category)) {
+    return serializeDocument(existing);
+  }
+
+  const nextIssueDate =
+    body.issueDate !== undefined
+      ? parseOptionalDateOnly(body.issueDate)
+      : existing.issueDate;
+  const nextExpiryDate =
+    body.expiryDate !== undefined
+      ? parseOptionalDateOnly(body.expiryDate)
+      : existing.expiryDate;
+
+  const prevIssueStr = formatDateOnly(existing.issueDate);
+  const nextIssueStr = formatDateOnly(nextIssueDate);
+  const prevExpiryStr = formatDateOnly(existing.expiryDate);
+  const nextExpiryStr = formatDateOnly(nextExpiryDate);
+
+  // Scenario C: No changes — avoid unnecessary DB writes or storage calls
+  if (prevIssueStr === nextIssueStr && prevExpiryStr === nextExpiryStr) {
+    return serializeDocument(existing);
+  }
+
+  const updatedDoc = await prisma.$transaction(async (tx) => {
+    const doc = await tx.document.update({
+      where: { id: documentId },
+      data: {
+        issueDate: nextIssueDate,
+        expiryDate: nextExpiryDate,
+        latestUpdatedBy: actor.email,
+      },
+    });
+
+      if (
+        existing.entityType === "COMPANY" &&
+        existing.companyId &&
+        (body.expiryDate !== undefined || body.issueDate !== undefined)
+      ) {
+        await syncCompanyCategoryDate(
+          tx,
+          existing.companyId,
+          existing.category,
+          nextExpiryDate,
+          actor.email,
+          true,
+          body.issueDate !== undefined ? nextIssueDate : undefined
+        );
+      }
+
+    await recordAuditLog(
+      {
+        adminId: actor.id,
+        adminEmail: actor.email,
+        action: "DOCUMENT_DATES_UPDATED",
+        entityType: "Document",
+        entityId: documentId,
+        oldValues: {
+          issueDate: prevIssueStr,
+          expiryDate: prevExpiryStr,
+          originalFilename: existing.originalFilename,
+        },
+        newValues: {
+          issueDate: nextIssueStr,
+          expiryDate: nextExpiryStr,
+          originalFilename: existing.originalFilename,
+        },
+        ipAddress,
+      },
+      tx
+    );
+
+    return doc;
+  });
+
+  if (prevExpiryStr !== nextExpiryStr) {
+    await markObsoleteNotificationsForTarget({
+      entityType: existing.entityType,
+      companyId: existing.companyId,
+      employeeId: existing.employeeId,
+      documentCategory: existing.category,
+      currentExpiryDate: nextExpiryDate,
+      actorEmail: actor.email,
+    });
+
+    if (nextExpiryDate) {
+      scheduleBackgroundExpirySync(
+        actor.email,
+        existing.entityType === "EMPLOYEE" && existing.employeeId
+          ? { employeeId: existing.employeeId }
+          : existing.companyId
+            ? { companyId: existing.companyId }
+            : undefined
+      );
+    }
+  }
+
+  return serializeDocument(updatedDoc);
+}
+
 export async function replaceDocumentById(
   actor: { id: string; email: string },
   documentId: string,
   file: Express.Multer.File | undefined,
-  body: { issueDate?: string; expiryDate?: string },
+  body: { issueDate?: string; expiryDate?: string; replaceFile?: boolean },
   ipAddress?: string
 ) {
   if (!file) {
+    if (
+      body.replaceFile !== true &&
+      (body.issueDate !== undefined || body.expiryDate !== undefined)
+    ) {
+      return updateDocumentMetadataById(actor, documentId, body, ipAddress);
+    }
     throw new BadRequestError("No replacement document file provided");
   }
 
@@ -252,12 +404,15 @@ export async function replaceDocumentById(
   }
 
   const validatedFile = validateUploadedFile(file);
-  const issueDate =
-    body.issueDate !== undefined
+  const skipDates = CATEGORIES_WITHOUT_DATES.has(existing.category);
+  const issueDate = skipDates
+    ? null
+    : body.issueDate !== undefined
       ? parseOptionalDateOnly(body.issueDate)
       : existing.issueDate;
-  const expiryDate =
-    body.expiryDate !== undefined
+  const expiryDate = skipDates
+    ? null
+    : body.expiryDate !== undefined
       ? parseOptionalDateOnly(body.expiryDate)
       : existing.expiryDate;
 

@@ -8,19 +8,31 @@ import {
 } from "../utils/date";
 import { recordAuditLog } from "../utils/audit";
 import {
+  decryptCredentialSecret,
+  encryptCredentialSecret,
+} from "../utils/crypto";
+import {
   serializeCompany,
   serializeCompanyAdditionalField,
   serializeCompanyOwner,
   serializeDocument,
   serializeNotification,
 } from "../utils/serializers";
-import { scheduleBackgroundExpirySync } from "./expiry.service";
+import {
+  markObsoleteNotificationsForTarget,
+  scheduleBackgroundExpirySync,
+} from "./expiry.service";
 
 export const REQUIRED_COMPANY_DOCUMENT_CATEGORIES: DocumentCategory[] = [
   "TRADE_LICENCE",
   "E_CHANNEL",
   "ESTABLISHMENT_CARD",
   "TENANCY",
+];
+
+export const OWNED_COMPANY_DOCUMENT_CATEGORIES: DocumentCategory[] = [
+  "EMIRATES_ID_COPY",
+  "PASSPORT_COPY",
 ];
 
 type ExpiryIndicator = "VALID" | "UPCOMING" | "EXPIRED" | "NO_DATE";
@@ -99,99 +111,81 @@ export async function listCompanies(params: {
     params.upcomingExpiry === "true" ||
     params.expiredDocuments === "true";
 
-  const orderBy: Prisma.CompanyOrderByWithRelationInput = {
-    [params.sortBy]: params.sortOrder,
+  const orderColumnMap: Record<
+    "name" | "expiryDate" | "tradeLicenceDate" | "createdDate",
+    Prisma.Sql
+  > = {
+    name: Prisma.sql`c.name`,
+    expiryDate: Prisma.sql`c.expiry_date`,
+    tradeLicenceDate: Prisma.sql`c.trade_licence_date`,
+    createdDate: Prisma.sql`c.created_date`,
   };
+  const orderCol = orderColumnMap[params.sortBy] ?? Prisma.sql`c.created_date`;
+  const orderDir =
+    params.sortOrder === "asc" ? Prisma.sql`ASC` : Prisma.sql`DESC`;
 
-  if (!hasComputedExpiryFilter) {
-    const skip = (params.page - 1) * params.limit;
-    const [total, pagedCompanies] = await Promise.all([
-      prisma.company.count({ where }),
-      prisma.company.findMany({
-        where,
-        include: {
-          _count: {
-            select: {
-              owners: { where: { isDeleted: false } },
-              employees: { where: { isDeleted: false } },
-            },
-          },
-          documents: {
-            where: { isDeleted: false, expiryDate: { not: null } },
-            select: { expiryDate: true },
-          },
-        },
-        orderBy,
-        skip,
-        take: params.limit,
-      }),
-    ]);
-
-    const items = pagedCompanies.map((company) => {
-      const allDates = [
-        company.expiryDate,
-        company.tradeLicenceDate,
-        company.eChannelDate,
-        company.establishmentCardDate,
-        company.tenancyDate,
-        ...company.documents.map((d) => d.expiryDate),
-      ];
-      const indicator = computeCompanyExpiryIndicator(allDates);
-      const hasExpiredDocs = allDates.some(
-        (d) => d !== null && getDaysRemainingInTimezone(d) < 0
-      );
-      const hasUpcomingDocs = allDates.some((d) => {
-        if (!d) return false;
-        const days = getDaysRemainingInTimezone(d);
-        return days >= 0 && days <= 30;
-      });
-
-      return {
-        ...serializeCompany(company),
-        ownerCount: company._count.owners,
-        employeeCount: company._count.employees,
-        expiryIndicator: indicator,
-        hasExpiredDocs,
-        hasUpcomingDocs,
-      };
-    });
-
-    return {
-      items,
-      meta: {
-        page: params.page,
-        limit: params.limit,
-        total,
-        totalPages: Math.max(1, Math.ceil(total / params.limit)),
-      },
-    };
+  const sqlFilters: Prisma.Sql[] = [Prisma.sql`c.is_deleted = false`];
+  if (params.search?.trim()) {
+    const qPattern = `%${params.search.trim()}%`;
+    sqlFilters.push(
+      Prisma.sql`(c.name ILIKE ${qPattern} OR COALESCE(c.email, '') ILIKE ${qPattern} OR COALESCE(c.phone, '') ILIKE ${qPattern} OR COALESCE(c.alternative_phone, '') ILIKE ${qPattern})`
+    );
+  }
+  if (params.companyName?.trim()) {
+    const namePattern = `%${params.companyName.trim()}%`;
+    sqlFilters.push(Prisma.sql`c.name ILIKE ${namePattern}`);
+  }
+  if (params.issueDate?.trim()) {
+    const dt = parseOptionalDateOnly(params.issueDate);
+    if (dt) sqlFilters.push(Prisma.sql`c.issue_date = ${dt}`);
+  }
+  if (params.expiryDate?.trim()) {
+    const dt = parseOptionalDateOnly(params.expiryDate);
+    if (dt) sqlFilters.push(Prisma.sql`c.expiry_date = ${dt}`);
   }
 
-  const companies = await prisma.company.findMany({
-    where,
-    include: {
-      _count: {
-        select: {
-          owners: { where: { isDeleted: false } },
-          employees: { where: { isDeleted: false } },
-        },
-      },
-      documents: {
-        where: { isDeleted: false },
-        select: { expiryDate: true },
-      },
-    },
-    orderBy,
-  });
+  const whereSql = Prisma.join(sqlFilters, " AND ");
 
-  const enriched = companies.map((company) => {
+  interface CompanyListRow {
+    id: string;
+    name: string;
+    email: string | null;
+    phone: string | null;
+    alternative_phone: string | null;
+    issue_date: Date | null;
+    expiry_date: Date | null;
+    trade_licence_date: Date | null;
+    e_channel_issue_date: Date | null;
+    e_channel_date: Date | null;
+    establishment_card_date: Date | null;
+    tenancy_date: Date | null;
+    created_date: Date;
+    updated_date: Date;
+    created_by: string;
+    latest_updated_by: string;
+    owner_count: number;
+    employee_count: number;
+    doc_dates: Array<{ category: string; expiryDate: string | null }> | null;
+    total_count?: number;
+  }
+
+  const mapCompanyListRow = (row: CompanyListRow) => {
+    const docDates = Array.isArray(row.doc_dates) ? row.doc_dates : [];
+    const tradeLicenceDoc = docDates.find((d) => d.category === "TRADE_LICENCE");
+    const parsedDocExpiries = docDates
+      .map((d) => parseOptionalDateOnly(d.expiryDate))
+      .filter((d): d is Date => d !== null);
+    const effectiveTradeLicenceDate =
+      parseOptionalDateOnly(tradeLicenceDoc?.expiryDate) ??
+      row.trade_licence_date;
+
     const allDates = [
-      company.expiryDate,
-      company.tradeLicenceDate,
-      company.eChannelDate,
-      company.establishmentCardDate,
-      company.tenancyDate,
-      ...company.documents.map((d) => d.expiryDate),
+      row.expiry_date,
+      row.trade_licence_date,
+      row.e_channel_date,
+      row.establishment_card_date,
+      row.tenancy_date,
+      ...parsedDocExpiries,
     ];
     const indicator = computeCompanyExpiryIndicator(allDates);
     const hasExpiredDocs = allDates.some(
@@ -204,14 +198,144 @@ export async function listCompanies(params: {
     });
 
     return {
-      ...serializeCompany(company),
-      ownerCount: company._count.owners,
-      employeeCount: company._count.employees,
+      id: row.id,
+      name: row.name,
+      email: row.email ?? "",
+      phone: row.phone ?? "",
+      alternativePhone: row.alternative_phone ?? "",
+      issueDate: formatDateOnly(row.issue_date),
+      expiryDate: formatDateOnly(row.expiry_date),
+      tradeLicenceDate: formatDateOnly(effectiveTradeLicenceDate),
+      eChannelIssueDate: formatDateOnly(row.e_channel_issue_date),
+      eChannelDate: formatDateOnly(row.e_channel_date),
+      establishmentCardDate: formatDateOnly(row.establishment_card_date),
+      tenancyDate: formatDateOnly(row.tenancy_date),
+      created_date: new Date(row.created_date).toISOString(),
+      updated_date: new Date(row.updated_date).toISOString(),
+      created_by: row.created_by,
+      latest_updated_by: row.latest_updated_by,
+      ownerCount: Number(row.owner_count ?? 0),
+      employeeCount: Number(row.employee_count ?? 0),
       expiryIndicator: indicator,
       hasExpiredDocs,
       hasUpcomingDocs,
     };
-  });
+  };
+
+  if (!hasComputedExpiryFilter) {
+    const skip = (params.page - 1) * params.limit;
+    const rows = await prisma.$queryRaw<CompanyListRow[]>`
+      SELECT
+        c.id,
+        c.name,
+        c.email,
+        c.phone,
+        c.alternative_phone,
+        c.issue_date,
+        c.expiry_date,
+        c.trade_licence_date,
+        c.e_channel_issue_date,
+        c.e_channel_date,
+        c.establishment_card_date,
+        c.tenancy_date,
+        c.created_date,
+        c.updated_date,
+        c.created_by,
+        c.latest_updated_by,
+        COUNT(*) OVER()::int AS total_count,
+        COALESCE(oc.cnt, 0)::int AS owner_count,
+        COALESCE(ec.cnt, 0)::int AS employee_count,
+        COALESCE(dd.items, '[]'::json) AS doc_dates
+      FROM companies c
+      LEFT JOIN LATERAL (
+        SELECT COUNT(*)::int AS cnt
+        FROM company_owners o
+        WHERE o.company_id = c.id AND o.is_deleted = false
+      ) oc ON true
+      LEFT JOIN LATERAL (
+        SELECT COUNT(*)::int AS cnt
+        FROM employees e
+        WHERE e.company_id = c.id AND e.is_deleted = false
+      ) ec ON true
+      LEFT JOIN LATERAL (
+        SELECT json_agg(
+          json_build_object(
+            'category', d.category::text,
+            'expiryDate', to_char(d.expiry_date, 'YYYY-MM-DD')
+          )
+        ) AS items
+        FROM documents d
+        WHERE d.company_id = c.id
+          AND d.is_deleted = false
+          AND d.expiry_date IS NOT NULL
+      ) dd ON true
+      WHERE ${whereSql}
+      ORDER BY ${orderCol} ${orderDir} NULLS LAST, c.id ASC
+      LIMIT ${params.limit}
+      OFFSET ${skip}
+    `;
+
+    const total = rows[0]?.total_count ?? 0;
+    return {
+      items: rows.map(mapCompanyListRow),
+      meta: {
+        page: params.page,
+        limit: params.limit,
+        total: Number(total),
+        totalPages: Math.max(1, Math.ceil(Number(total) / params.limit)),
+      },
+    };
+  }
+
+  const rows = await prisma.$queryRaw<CompanyListRow[]>`
+    SELECT
+      c.id,
+      c.name,
+      c.email,
+      c.phone,
+      c.alternative_phone,
+      c.issue_date,
+      c.expiry_date,
+      c.trade_licence_date,
+      c.e_channel_issue_date,
+      c.e_channel_date,
+      c.establishment_card_date,
+      c.tenancy_date,
+      c.created_date,
+      c.updated_date,
+      c.created_by,
+      c.latest_updated_by,
+      COALESCE(oc.cnt, 0)::int AS owner_count,
+      COALESCE(ec.cnt, 0)::int AS employee_count,
+      COALESCE(dd.items, '[]'::json) AS doc_dates
+    FROM companies c
+    LEFT JOIN LATERAL (
+      SELECT COUNT(*)::int AS cnt
+      FROM company_owners o
+      WHERE o.company_id = c.id AND o.is_deleted = false
+    ) oc ON true
+    LEFT JOIN LATERAL (
+      SELECT COUNT(*)::int AS cnt
+      FROM employees e
+      WHERE e.company_id = c.id AND e.is_deleted = false
+    ) ec ON true
+    LEFT JOIN LATERAL (
+      SELECT json_agg(
+        json_build_object(
+          'category', d.category::text,
+          'expiryDate', to_char(d.expiry_date, 'YYYY-MM-DD')
+        )
+      ) AS items
+      FROM documents d
+      WHERE d.company_id = c.id
+        AND d.is_deleted = false
+        AND d.expiry_date IS NOT NULL
+    ) dd ON true
+    WHERE ${whereSql}
+    ORDER BY ${orderCol} ${orderDir} NULLS LAST, c.id ASC
+  `;
+
+  const enriched = rows.map(mapCompanyListRow);
 
   const filtered = enriched.filter((c) => {
     if (params.expiryStatus === "valid" && c.expiryIndicator !== "VALID") {
@@ -251,46 +375,235 @@ export async function listCompanies(params: {
 }
 
 export async function getCompanyDetails(companyId: string) {
-  const company = await prisma.company.findFirst({
-    where: { id: companyId, isDeleted: false },
-    include: {
-      owners: {
-        where: { isDeleted: false },
-        orderBy: { createdDate: "asc" },
-      },
-      additionalFields: {
-        orderBy: { createdDate: "asc" },
-      },
-      documents: {
-        where: { isDeleted: false, entityType: "COMPANY" },
-        orderBy: { createdDate: "desc" },
-      },
-      employees: {
-        where: { isDeleted: false },
-        select: { id: true, expiryDate: true },
-      },
-      notifications: {
-        where: { status: "ACTIVE" },
-        include: {
-          company: { select: { id: true, name: true } },
-          employee: { select: { id: true, name: true, companyId: true } },
-        },
-        orderBy: [{ isRead: "asc" }, { createdDate: "desc" }],
-      },
-    },
-  });
+  interface CompanyDetailsRow {
+    id: string;
+    name: string;
+    email: string | null;
+    phone: string | null;
+    alternative_phone: string | null;
+    issue_date: Date | null;
+    expiry_date: Date | null;
+    trade_licence_date: Date | null;
+    e_channel_issue_date: Date | null;
+    e_channel_date: Date | null;
+    establishment_card_date: Date | null;
+    tenancy_date: Date | null;
+    created_date: Date;
+    updated_date: Date;
+    created_by: string;
+    latest_updated_by: string;
+    owners: Array<{
+      id: string;
+      companyId: string;
+      name: string;
+      phone: string;
+      email: string;
+      emiratesId: string;
+      created_date: string;
+      updated_date: string;
+      created_by: string;
+      latest_updated_by: string;
+    }>;
+    additional_fields: Array<{
+      id: string;
+      companyId: string;
+      title: string;
+      username: string;
+      hasPassword: boolean;
+      maskedPassword: string;
+      created_date: string;
+      updated_date: string;
+      created_by: string;
+      latest_updated_by: string;
+    }>;
+    documents: Array<{
+      id: string;
+      entityType: "COMPANY" | "EMPLOYEE";
+      companyId: string | null;
+      employeeId: string | null;
+      category: DocumentCategory;
+      resourceType: "IMAGE" | "RAW";
+      originalFilename: string;
+      mimeType: string;
+      fileSize: number;
+      issueDate: string | null;
+      expiryDate: string | null;
+      created_date: string;
+      updated_date: string;
+      created_by: string;
+      latest_updated_by: string;
+    }>;
+    employee_count: number;
+    notifications: Array<{
+      id: string;
+      entityType: "COMPANY" | "EMPLOYEE";
+      companyId: string | null;
+      companyName: string | null;
+      employeeId: string | null;
+      employeeName: string | null;
+      documentId: string | null;
+      documentCategory: string;
+      documentLabel: string;
+      milestone: string;
+      severity: string;
+      title: string;
+      message: string;
+      expiryDate: string | null;
+      daysRemaining: number;
+      isRead: boolean;
+      readAt: string | null;
+      readBy: string | null;
+      status: string;
+      created_date: string;
+      updated_date: string;
+      created_by: string;
+      latest_updated_by: string;
+    }>;
+  }
 
-  if (!company) {
+  const rows = await prisma.$queryRaw<CompanyDetailsRow[]>`
+    SELECT
+      c.id,
+      c.name,
+      c.email,
+      c.phone,
+      c.alternative_phone,
+      c.issue_date,
+      c.expiry_date,
+      c.trade_licence_date,
+      c.e_channel_issue_date,
+      c.e_channel_date,
+      c.establishment_card_date,
+      c.tenancy_date,
+      c.created_date,
+      c.updated_date,
+      c.created_by,
+      c.latest_updated_by,
+      COALESCE((
+        SELECT json_agg(
+          json_build_object(
+            'id', o.id,
+            'companyId', o.company_id,
+            'name', o.name,
+            'phone', COALESCE(o.phone, ''),
+            'email', COALESCE(o.email, ''),
+            'emiratesId', COALESCE(o.emirates_id, ''),
+            'created_date', to_char(o.created_date, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+            'updated_date', to_char(o.updated_date, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+            'created_by', o.created_by,
+            'latest_updated_by', o.latest_updated_by
+          )
+          ORDER BY o.created_date ASC
+        )
+        FROM company_owners o
+        WHERE o.company_id = c.id AND o.is_deleted = false
+      ), '[]'::json) AS owners,
+      COALESCE((
+        SELECT json_agg(
+          json_build_object(
+            'id', af.id,
+            'companyId', af.company_id,
+            'title', af.title,
+            'username', af.username,
+            'hasPassword', (af.password_encrypted IS NOT NULL AND af.password_encrypted <> ''),
+            'maskedPassword', CASE WHEN af.password_encrypted IS NOT NULL AND af.password_encrypted <> '' THEN '••••••••' ELSE '' END,
+            'created_date', to_char(af.created_date, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+            'updated_date', to_char(af.updated_date, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+            'created_by', af.created_by,
+            'latest_updated_by', af.latest_updated_by
+          )
+          ORDER BY af.created_date ASC
+        )
+        FROM company_additional_fields af
+        WHERE af.company_id = c.id
+      ), '[]'::json) AS additional_fields,
+      COALESCE((
+        SELECT json_agg(
+          json_build_object(
+            'id', d.id,
+            'entityType', d.entity_type::text,
+            'companyId', d.company_id,
+            'employeeId', d.employee_id,
+            'category', d.category::text,
+            'resourceType', d.resource_type::text,
+            'originalFilename', d.original_filename,
+            'mimeType', d.mime_type,
+            'fileSize', d.file_size,
+            'issueDate', to_char(d.issue_date, 'YYYY-MM-DD'),
+            'expiryDate', to_char(d.expiry_date, 'YYYY-MM-DD'),
+            'created_date', to_char(d.created_date, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+            'updated_date', to_char(d.updated_date, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+            'created_by', d.created_by,
+            'latest_updated_by', d.latest_updated_by
+          )
+          ORDER BY d.created_date DESC
+        )
+        FROM documents d
+        WHERE d.company_id = c.id
+          AND d.is_deleted = false
+          AND d.entity_type = 'COMPANY'
+      ), '[]'::json) AS documents,
+      (
+        SELECT COUNT(*)::int
+        FROM employees e
+        WHERE e.company_id = c.id AND e.is_deleted = false
+      ) AS employee_count,
+      COALESCE((
+        SELECT json_agg(
+          json_build_object(
+            'id', n.id,
+            'entityType', n.entity_type::text,
+            'companyId', n.company_id,
+            'companyName', nc.name,
+            'employeeId', n.employee_id,
+            'employeeName', ne.name,
+            'documentId', n.document_id,
+            'documentCategory', n.document_category,
+            'documentLabel', n.document_label,
+            'milestone', n.milestone::text,
+            'severity', n.severity::text,
+            'title', n.title,
+            'message', n.message,
+            'expiryDate', to_char(n.expiry_date, 'YYYY-MM-DD'),
+            'daysRemaining', n.days_remaining,
+            'isRead', n.is_read,
+            'readAt', CASE WHEN n.read_at IS NOT NULL THEN to_char(n.read_at, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') ELSE NULL END,
+            'readBy', n.read_by,
+            'status', n.status::text,
+            'created_date', to_char(n.created_date, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+            'updated_date', to_char(n.updated_date, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+            'created_by', n.created_by,
+            'latest_updated_by', n.latest_updated_by
+          )
+          ORDER BY n.is_read ASC, n.created_date DESC
+        )
+        FROM notifications n
+        LEFT JOIN companies nc ON nc.id = n.company_id
+        LEFT JOIN employees ne ON ne.id = n.employee_id
+        WHERE n.company_id = c.id AND n.status = 'ACTIVE'
+      ), '[]'::json) AS notifications
+    FROM companies c
+    WHERE c.id = ${companyId}::uuid AND c.is_deleted = false
+    LIMIT 1
+  `;
+
+  const row = rows[0];
+  if (!row) {
     throw new NotFoundError("Company not found");
   }
 
+  const serializedDocs = Array.isArray(row.documents) ? row.documents : [];
+  const docDates = serializedDocs
+    .map((d) => parseOptionalDateOnly(d.expiryDate))
+    .filter((d): d is Date => d !== null);
+
   const companyDocDates = [
-    company.expiryDate,
-    company.tradeLicenceDate,
-    company.eChannelDate,
-    company.establishmentCardDate,
-    company.tenancyDate,
-    ...company.documents.map((d) => d.expiryDate),
+    row.expiry_date,
+    row.trade_licence_date,
+    row.e_channel_date,
+    row.establishment_card_date,
+    row.tenancy_date,
+    ...docDates,
   ];
 
   const expiredDocuments = companyDocDates.filter(
@@ -303,7 +616,6 @@ export async function getCompanyDetails(companyId: string) {
     return days >= 0 && days <= 30;
   }).length;
 
-  const serializedDocs = company.documents.map(serializeDocument);
   const categoryStatus = REQUIRED_COMPANY_DOCUMENT_CATEGORIES.map((category) => {
     const doc = serializedDocs.find((d) => d.category === category) ?? null;
     return {
@@ -312,19 +624,51 @@ export async function getCompanyDetails(companyId: string) {
       document: doc,
     };
   });
+  const ownedDocumentStatus = OWNED_COMPANY_DOCUMENT_CATEGORIES.map(
+    (category) => {
+      const doc = serializedDocs.find((d) => d.category === category) ?? null;
+      return {
+        category,
+        uploaded: Boolean(doc),
+        document: doc,
+      };
+    }
+  );
+
+  const notifications = Array.isArray(row.notifications)
+    ? row.notifications
+    : [];
 
   return {
-    company: serializeCompany(company),
-    owners: company.owners.map(serializeCompanyOwner),
-    additionalFields: company.additionalFields.map(
-      serializeCompanyAdditionalField
-    ),
+    company: {
+      id: row.id,
+      name: row.name,
+      email: row.email ?? "",
+      phone: row.phone ?? "",
+      alternativePhone: row.alternative_phone ?? "",
+      issueDate: formatDateOnly(row.issue_date),
+      expiryDate: formatDateOnly(row.expiry_date),
+      tradeLicenceDate: formatDateOnly(row.trade_licence_date),
+      eChannelIssueDate: formatDateOnly(row.e_channel_issue_date),
+      eChannelDate: formatDateOnly(row.e_channel_date),
+      establishmentCardDate: formatDateOnly(row.establishment_card_date),
+      tenancyDate: formatDateOnly(row.tenancy_date),
+      created_date: new Date(row.created_date).toISOString(),
+      updated_date: new Date(row.updated_date).toISOString(),
+      created_by: row.created_by,
+      latest_updated_by: row.latest_updated_by,
+    },
+    owners: Array.isArray(row.owners) ? row.owners : [],
+    additionalFields: Array.isArray(row.additional_fields)
+      ? row.additional_fields
+      : [],
     documents: serializedDocs,
     categoryStatus,
-    notifications: company.notifications.map(serializeNotification),
+    ownedDocumentStatus,
+    notifications,
     summary: {
-      totalEmployees: company.employees.length,
-      activeAlerts: company.notifications.length,
+      totalEmployees: Number(row.employee_count ?? 0),
+      activeAlerts: notifications.length,
       expiredDocuments,
       upcomingExpiries,
     },
@@ -341,6 +685,7 @@ export async function createCompany(
     issueDate?: string | null;
     expiryDate?: string | null;
     tradeLicenceDate?: string | null;
+    eChannelIssueDate?: string | null;
     eChannelDate?: string | null;
     establishmentCardDate?: string | null;
     tenancyDate?: string | null;
@@ -350,7 +695,11 @@ export async function createCompany(
       email?: string;
       emiratesId?: string;
     }>;
-    additionalFields?: Array<{ fieldName: string; fieldValue: string }>;
+    additionalFields?: Array<{
+      title: string;
+      username: string;
+      password: string;
+    }>;
   },
   ipAddress?: string
 ) {
@@ -364,6 +713,7 @@ export async function createCompany(
         issueDate: parseOptionalDateOnly(data.issueDate),
         expiryDate: parseOptionalDateOnly(data.expiryDate),
         tradeLicenceDate: parseOptionalDateOnly(data.tradeLicenceDate),
+        eChannelIssueDate: parseOptionalDateOnly(data.eChannelIssueDate),
         eChannelDate: parseOptionalDateOnly(data.eChannelDate),
         establishmentCardDate: parseOptionalDateOnly(
           data.establishmentCardDate
@@ -386,8 +736,11 @@ export async function createCompany(
         additionalFields: data.additionalFields?.length
           ? {
               create: data.additionalFields.map((field) => ({
-                fieldName: field.fieldName.trim(),
-                fieldValue: field.fieldValue.trim(),
+                title: field.title.trim(),
+                username: field.username.trim(),
+                passwordEncrypted: field.password
+                  ? encryptCredentialSecret(field.password)
+                  : null,
                 createdBy: actor.email,
                 latestUpdatedBy: actor.email,
               })),
@@ -432,6 +785,7 @@ export async function updateCompany(
     issueDate?: string | null;
     expiryDate?: string | null;
     tradeLicenceDate?: string | null;
+    eChannelIssueDate?: string | null;
     eChannelDate?: string | null;
     establishmentCardDate?: string | null;
     tenancyDate?: string | null;
@@ -453,14 +807,31 @@ export async function updateCompany(
         email: data.email?.trim() || null,
         phone: data.phone?.trim() || null,
         alternativePhone: data.alternativePhone?.trim() || null,
-        issueDate: parseOptionalDateOnly(data.issueDate),
-        expiryDate: parseOptionalDateOnly(data.expiryDate),
-        tradeLicenceDate: parseOptionalDateOnly(data.tradeLicenceDate),
-        eChannelDate: parseOptionalDateOnly(data.eChannelDate),
-        establishmentCardDate: parseOptionalDateOnly(
-          data.establishmentCardDate
-        ),
-        tenancyDate: parseOptionalDateOnly(data.tenancyDate),
+        ...(data.issueDate !== undefined
+          ? { issueDate: parseOptionalDateOnly(data.issueDate) }
+          : {}),
+        ...(data.expiryDate !== undefined
+          ? { expiryDate: parseOptionalDateOnly(data.expiryDate) }
+          : {}),
+        ...(data.tradeLicenceDate !== undefined
+          ? { tradeLicenceDate: parseOptionalDateOnly(data.tradeLicenceDate) }
+          : {}),
+        ...(data.eChannelIssueDate !== undefined
+          ? { eChannelIssueDate: parseOptionalDateOnly(data.eChannelIssueDate) }
+          : {}),
+        ...(data.eChannelDate !== undefined
+          ? { eChannelDate: parseOptionalDateOnly(data.eChannelDate) }
+          : {}),
+        ...(data.establishmentCardDate !== undefined
+          ? {
+              establishmentCardDate: parseOptionalDateOnly(
+                data.establishmentCardDate
+              ),
+            }
+          : {}),
+        ...(data.tenancyDate !== undefined
+          ? { tenancyDate: parseOptionalDateOnly(data.tenancyDate) }
+          : {}),
         latestUpdatedBy: actor.email,
       },
     });
@@ -495,6 +866,108 @@ export async function updateCompany(
   return serializeCompany(updated);
 }
 
+export async function updateCompanyEChannelDates(
+  actor: { id: string; email: string },
+  companyId: string,
+  data: { issueDate?: string | null; expiryDate?: string | null },
+  ipAddress?: string
+) {
+  const existing = await prisma.company.findFirst({
+    where: { id: companyId, isDeleted: false },
+  });
+  if (!existing) {
+    throw new NotFoundError("Company not found");
+  }
+
+  const nextIssueDate =
+    data.issueDate !== undefined
+      ? parseOptionalDateOnly(data.issueDate)
+      : existing.eChannelIssueDate;
+  const nextExpiryDate =
+    data.expiryDate !== undefined
+      ? parseOptionalDateOnly(data.expiryDate)
+      : existing.eChannelDate;
+
+  const prevExpiryStr = formatDateOnly(existing.eChannelDate);
+  const nextExpiryStr = formatDateOnly(nextExpiryDate);
+
+  const result = await prisma.$transaction(async (tx) => {
+    const [updatedCompany, existingDoc] = await Promise.all([
+      tx.company.update({
+        where: { id: companyId },
+        data: {
+          eChannelIssueDate: nextIssueDate,
+          eChannelDate: nextExpiryDate,
+          latestUpdatedBy: actor.email,
+        },
+      }),
+      tx.document.findFirst({
+        where: {
+          companyId,
+          entityType: "COMPANY",
+          category: "E_CHANNEL",
+          isDeleted: false,
+        },
+        orderBy: { createdDate: "desc" },
+      }),
+    ]);
+
+    const updatedDocPromise = existingDoc
+      ? tx.document.update({
+          where: { id: existingDoc.id },
+          data: {
+            issueDate: nextIssueDate,
+            expiryDate: nextExpiryDate,
+            latestUpdatedBy: actor.email,
+          },
+        })
+      : Promise.resolve(null);
+
+    const [updatedDoc] = await Promise.all([
+      updatedDocPromise,
+      recordAuditLog(
+        {
+          adminId: actor.id,
+          adminEmail: actor.email,
+          action: "E_CHANNEL_DATES_UPDATED",
+          entityType: "Company",
+          entityId: companyId,
+          oldValues: {
+            eChannelIssueDate: formatDateOnly(existing.eChannelIssueDate),
+            eChannelDate: prevExpiryStr,
+          },
+          newValues: {
+            eChannelIssueDate: formatDateOnly(nextIssueDate),
+            eChannelDate: nextExpiryStr,
+          },
+          ipAddress,
+        },
+        tx
+      ),
+    ]);
+
+    return { updatedCompany, updatedDoc };
+  });
+
+  if (prevExpiryStr !== nextExpiryStr) {
+    await markObsoleteNotificationsForTarget({
+      entityType: "COMPANY",
+      companyId,
+      documentCategory: "E_CHANNEL",
+      currentExpiryDate: nextExpiryDate,
+      actorEmail: actor.email,
+    });
+    if (nextExpiryDate) {
+      scheduleBackgroundExpirySync(actor.email, { companyId });
+    }
+  }
+
+  return {
+    company: serializeCompany(result.updatedCompany),
+    document: result.updatedDoc ? serializeDocument(result.updatedDoc) : null,
+  };
+}
+
 export async function softDeleteCompany(
   actor: { id: string; email: string },
   companyId: string,
@@ -509,34 +982,34 @@ export async function softDeleteCompany(
 
   const now = new Date();
   await prisma.$transaction(async (tx) => {
-    await tx.company.update({
-      where: { id: companyId },
-      data: {
-        isDeleted: true,
-        deletedAt: now,
-        deletedBy: actor.email,
-        latestUpdatedBy: actor.email,
-      },
-    });
-
-    await tx.notification.updateMany({
-      where: { companyId, status: "ACTIVE" },
-      data: { status: "OBSOLETE", latestUpdatedBy: actor.email },
-    });
-
-    await recordAuditLog(
-      {
-        adminId: actor.id,
-        adminEmail: actor.email,
-        action: "COMPANY_ARCHIVED",
-        entityType: "Company",
-        entityId: companyId,
-        oldValues: { name: existing.name, isDeleted: false },
-        newValues: { isDeleted: true },
-        ipAddress,
-      },
-      tx
-    );
+    await Promise.all([
+      tx.company.update({
+        where: { id: companyId },
+        data: {
+          isDeleted: true,
+          deletedAt: now,
+          deletedBy: actor.email,
+          latestUpdatedBy: actor.email,
+        },
+      }),
+      tx.notification.updateMany({
+        where: { companyId, status: "ACTIVE" },
+        data: { status: "OBSOLETE", latestUpdatedBy: actor.email },
+      }),
+      recordAuditLog(
+        {
+          adminId: actor.id,
+          adminEmail: actor.email,
+          action: "COMPANY_ARCHIVED",
+          entityType: "Company",
+          entityId: companyId,
+          oldValues: { name: existing.name, isDeleted: false },
+          newValues: { isDeleted: true },
+          ipAddress,
+        },
+        tx
+      ),
+    ]);
   });
 }
 
@@ -691,7 +1164,7 @@ export async function listCompanyAdditionalFields(companyId: string) {
 export async function addCompanyAdditionalField(
   actor: { id: string; email: string },
   companyId: string,
-  data: { fieldName: string; fieldValue: string },
+  data: { title: string; username: string; password: string },
   ipAddress?: string
 ) {
   const company = await prisma.company.findFirst({
@@ -704,8 +1177,9 @@ export async function addCompanyAdditionalField(
     const created = await tx.companyAdditionalField.create({
       data: {
         companyId,
-        fieldName: data.fieldName.trim(),
-        fieldValue: data.fieldValue.trim(),
+        title: data.title.trim(),
+        username: data.username.trim(),
+        passwordEncrypted: encryptCredentialSecret(data.password),
         createdBy: actor.email,
         latestUpdatedBy: actor.email,
       },
@@ -720,8 +1194,8 @@ export async function addCompanyAdditionalField(
         entityId: created.id,
         newValues: {
           companyId,
-          fieldName: created.fieldName,
-          fieldValue: created.fieldValue,
+          title: created.title,
+          username: created.username,
         },
         ipAddress,
       },
@@ -738,7 +1212,7 @@ export async function updateCompanyAdditionalField(
   actor: { id: string; email: string },
   companyId: string,
   fieldId: string,
-  data: { fieldName: string; fieldValue: string },
+  data: { title: string; username: string; password?: string },
   ipAddress?: string
 ) {
   const existing = await prisma.companyAdditionalField.findFirst({
@@ -746,12 +1220,18 @@ export async function updateCompanyAdditionalField(
   });
   if (!existing) throw new NotFoundError("Additional field not found");
 
+  const nextPasswordEncrypted =
+    data.password && data.password.length > 0
+      ? encryptCredentialSecret(data.password)
+      : existing.passwordEncrypted;
+
   const updated = await prisma.$transaction(async (tx) => {
     const field = await tx.companyAdditionalField.update({
       where: { id: fieldId },
       data: {
-        fieldName: data.fieldName.trim(),
-        fieldValue: data.fieldValue.trim(),
+        title: data.title.trim(),
+        username: data.username.trim(),
+        passwordEncrypted: nextPasswordEncrypted,
         latestUpdatedBy: actor.email,
       },
     });
@@ -764,12 +1244,13 @@ export async function updateCompanyAdditionalField(
         entityType: "CompanyAdditionalField",
         entityId: fieldId,
         oldValues: {
-          fieldName: existing.fieldName,
-          fieldValue: existing.fieldValue,
+          title: existing.title,
+          username: existing.username,
         },
         newValues: {
-          fieldName: field.fieldName,
-          fieldValue: field.fieldValue,
+          title: field.title,
+          username: field.username,
+          passwordUpdated: Boolean(data.password && data.password.length > 0),
         },
         ipAddress,
       },
@@ -780,6 +1261,35 @@ export async function updateCompanyAdditionalField(
   });
 
   return serializeCompanyAdditionalField(updated);
+}
+
+export async function revealCompanyAdditionalFieldPassword(
+  actor: { id: string; email: string },
+  companyId: string,
+  fieldId: string,
+  ipAddress?: string
+): Promise<{ id: string; password: string }> {
+  const existing = await prisma.companyAdditionalField.findFirst({
+    where: { id: fieldId, companyId, company: { isDeleted: false } },
+  });
+  if (!existing) throw new NotFoundError("Additional field not found");
+
+  const password = decryptCredentialSecret(existing.passwordEncrypted);
+
+  await recordAuditLog({
+    adminId: actor.id,
+    adminEmail: actor.email,
+    action: "COMPANY_FIELD_PASSWORD_REVEALED",
+    entityType: "CompanyAdditionalField",
+    entityId: fieldId,
+    newValues: {
+      companyId,
+      title: existing.title,
+    },
+    ipAddress,
+  });
+
+  return { id: existing.id, password };
 }
 
 export async function deleteCompanyAdditionalField(
@@ -805,8 +1315,8 @@ export async function deleteCompanyAdditionalField(
         entityId: fieldId,
         oldValues: {
           companyId,
-          fieldName: existing.fieldName,
-          fieldValue: existing.fieldValue,
+          title: existing.title,
+          username: existing.username,
         },
         ipAddress,
       },

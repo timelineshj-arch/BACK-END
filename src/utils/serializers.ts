@@ -71,11 +71,14 @@ export function serializeCompanyOwner(owner: CompanyOwner) {
 }
 
 export function serializeCompanyAdditionalField(field: CompanyAdditionalField) {
+  const hasPassword = Boolean(field.passwordEncrypted);
   return {
     id: field.id,
     companyId: field.companyId,
-    fieldName: field.fieldName,
-    fieldValue: field.fieldValue,
+    title: field.title,
+    username: field.username,
+    hasPassword,
+    maskedPassword: hasPassword ? "••••••••" : "",
     created_date: field.createdDate.toISOString(),
     updated_date: field.updatedDate.toISOString(),
     created_by: field.createdBy,
@@ -93,6 +96,7 @@ export function serializeCompany(company: Company) {
     issueDate: formatDateOnly(company.issueDate),
     expiryDate: formatDateOnly(company.expiryDate),
     tradeLicenceDate: formatDateOnly(company.tradeLicenceDate),
+    eChannelIssueDate: formatDateOnly(company.eChannelIssueDate),
     eChannelDate: formatDateOnly(company.eChannelDate),
     establishmentCardDate: formatDateOnly(company.establishmentCardDate),
     tenancyDate: formatDateOnly(company.tenancyDate),
@@ -104,8 +108,32 @@ export function serializeCompany(company: Company) {
 }
 
 export function serializeEmployee(
-  employee: Employee & { company?: { id: string; name: string } | null }
+  employee: Employee & {
+    company?: { id: string; name: string } | null;
+    documents?: Array<{
+      category: string;
+      issueDate: Date | null;
+      expiryDate: Date | null;
+    }>;
+  }
 ) {
+  const emiratesIdDoc = employee.documents?.find(
+    (d) => d.category === "EMIRATES_ID"
+  );
+  const labourCardDoc = employee.documents?.find(
+    (d) => d.category === "LABOUR_CARD"
+  );
+  const emiratesIdExpiryDate = formatDateOnly(
+    emiratesIdDoc?.expiryDate ?? null
+  );
+  const labourCardExpiryDate = formatDateOnly(
+    labourCardDoc?.expiryDate ?? null
+  );
+  const labourCardIssueDate = formatDateOnly(
+    labourCardDoc?.issueDate ?? null
+  );
+  const labourCardDate = labourCardExpiryDate ?? labourCardIssueDate ?? null;
+
   return {
     id: employee.id,
     companyId: employee.companyId,
@@ -115,6 +143,10 @@ export function serializeEmployee(
     phone: employee.phone ?? "",
     issueDate: formatDateOnly(employee.issueDate),
     expiryDate: formatDateOnly(employee.expiryDate),
+    emiratesIdExpiryDate,
+    labourCardDate,
+    labourCardIssueDate,
+    labourCardExpiryDate,
     labourCardNumber: employee.labourCardNumber ?? "",
     emiratesIdNumber: employee.emiratesIdNumber ?? "",
     created_date: employee.createdDate.toISOString(),

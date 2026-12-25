@@ -11,6 +11,7 @@ import {
 async function bootstrap() {
   await runPendingMigrations();
   await prisma.$connect();
+  await prisma.$queryRaw`SELECT 1`;
   await seedInitialSuperAdmin();
 
   const app = createApp();

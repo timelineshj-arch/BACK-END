@@ -18,22 +18,48 @@ function getLocalMigrationNames(backendRoot: string): string[] {
     .sort();
 }
 
+function isTransientDbReachabilityError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const code = "code" in err ? String((err as { code?: unknown }).code ?? "") : "";
+  const msg = err instanceof Error ? err.message : "";
+  return (
+    code === "P1001" ||
+    code === "P1017" ||
+    msg.includes("Can't reach database server") ||
+    msg.includes("Connection terminated")
+  );
+}
+
 async function hasUnappliedMigrations(localMigrations: string[]): Promise<boolean> {
   if (localMigrations.length === 0) return false;
 
-  try {
-    const applied = await prisma.$queryRaw<Array<{ migration_name: string }>>`
-      SELECT migration_name
-      FROM "_prisma_migrations"
-      WHERE finished_at IS NOT NULL
-        AND rolled_back_at IS NULL
-    `;
-    const appliedSet = new Set(applied.map((row) => row.migration_name));
-    return localMigrations.some((name) => !appliedSet.has(name));
-  } catch {
-    // _prisma_migrations table does not exist yet on a fresh database
-    return true;
+  const maxAttempts = 4;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const applied = await prisma.$queryRaw<Array<{ migration_name: string }>>`
+        SELECT migration_name
+        FROM "_prisma_migrations"
+        WHERE finished_at IS NOT NULL
+          AND rolled_back_at IS NULL
+      `;
+      const appliedSet = new Set(applied.map((row) => row.migration_name));
+      return localMigrations.some((name) => !appliedSet.has(name));
+    } catch (err) {
+      if (isTransientDbReachabilityError(err) && attempt < maxAttempts) {
+        console.warn(
+          `[migrations] Database waking up (attempt ${attempt}/${maxAttempts}), retrying in 2s...`
+        );
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        continue;
+      }
+      if (isTransientDbReachabilityError(err)) {
+        throw err;
+      }
+      // _prisma_migrations table does not exist yet on a fresh database
+      return true;
+    }
   }
+  return false;
 }
 
 /**

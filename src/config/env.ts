@@ -18,6 +18,7 @@ const envSchema = z.object({
     .min(16, "JWT_REFRESH_SECRET must be at least 16 characters"),
   JWT_ACCESS_EXPIRES_IN: z.string().default("15m"),
   JWT_REFRESH_EXPIRES_IN: z.string().default("7d"),
+  CREDENTIALS_ENCRYPTION_KEY: z.string().optional().default(""),
   INITIAL_SUPER_ADMIN_NAME: z.string().optional().default(""),
   INITIAL_SUPER_ADMIN_EMAIL: z.string().optional().default(""),
   INITIAL_SUPER_ADMIN_PASSWORD: z.string().optional().default(""),

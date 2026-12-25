@@ -63,8 +63,15 @@ export const ownerInputSchema = z.object({
 });
 
 export const additionalFieldInputSchema = z.object({
-  fieldName: z.string().trim().min(1, "Field name is required").max(100),
-  fieldValue: z.string().trim().min(1, "Field value is required").max(1000),
+  title: z.string().trim().min(1, "Title is required").max(120),
+  username: z.string().trim().min(1, "Username is required").max(180),
+  password: z.string().min(1, "Password is required").max(500),
+});
+
+export const updateAdditionalFieldSchema = z.object({
+  title: z.string().trim().min(1, "Title is required").max(120),
+  username: z.string().trim().min(1, "Username is required").max(180),
+  password: z.string().max(500).optional(),
 });
 
 export const createCompanySchema = z.object({
@@ -75,6 +82,7 @@ export const createCompanySchema = z.object({
   issueDate: optionalDate,
   expiryDate: optionalDate,
   tradeLicenceDate: optionalDate,
+  eChannelIssueDate: optionalDate,
   eChannelDate: optionalDate,
   establishmentCardDate: optionalDate,
   tenancyDate: optionalDate,
@@ -90,7 +98,13 @@ export const updateCompanySchema = z.object({
   issueDate: optionalDate,
   expiryDate: optionalDate,
   tradeLicenceDate: optionalDate,
+  eChannelIssueDate: optionalDate,
   eChannelDate: optionalDate,
   establishmentCardDate: optionalDate,
   tenancyDate: optionalDate,
+});
+
+export const updateEChannelDatesSchema = z.object({
+  issueDate: optionalDate,
+  expiryDate: optionalDate,
 });

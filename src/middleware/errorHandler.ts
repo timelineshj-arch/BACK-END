@@ -80,6 +80,18 @@ export function errorHandler(
       });
       return;
     }
+    if (err.code === "P2003") {
+      const msg = "Referenced record does not exist or is in use.";
+      res.status(400).json({
+        success: false,
+        message: msg,
+        error: {
+          code: "FOREIGN_KEY_ERROR",
+          message: msg,
+        },
+      });
+      return;
+    }
     if (err.code === "P2025") {
       const msg = "Requested record was not found.";
       res.status(404).json({
@@ -87,6 +99,30 @@ export function errorHandler(
         message: msg,
         error: {
           code: "NOT_FOUND",
+          message: msg,
+        },
+      });
+      return;
+    }
+    if (err.code === "P2028") {
+      const msg = "Database operation timed out. Please try again.";
+      res.status(503).json({
+        success: false,
+        message: msg,
+        error: {
+          code: "DATABASE_TIMEOUT",
+          message: msg,
+        },
+      });
+      return;
+    }
+    if (err.code === "P1001" || err.code === "P1008" || err.code === "P1017") {
+      const msg = "Database connection is temporarily unavailable. Please retry.";
+      res.status(503).json({
+        success: false,
+        message: msg,
+        error: {
+          code: "DATABASE_UNAVAILABLE",
           message: msg,
         },
       });

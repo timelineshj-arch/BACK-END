@@ -24,12 +24,15 @@ const DOCUMENT_CATEGORY_LABELS: Record<string, string> = {
   E_CHANNEL: "E-Channel",
   ESTABLISHMENT_CARD: "Establishment Card",
   TENANCY: "Tenancy",
+  EMIRATES_ID_COPY: "Emirates ID Copy",
+  PASSPORT_COPY: "Passport Copy",
   EMPLOYEE_EXPIRY: "Employment / ID",
   LABOUR_CARD: "Labour Card",
   EMIRATES_ID: "Emirates ID",
   PASSPORT: "Passport",
   RESIDENCY: "Residency",
   PHOTO: "Photo",
+  CONTRACT: "Contract",
   OTHER: "Document",
 };
 
@@ -234,6 +237,11 @@ export async function runExpiryCheck(
 
   const targets: ExpiryTarget[] = [];
   const validTargetExpiryMap = new Map<string, string>();
+  const companyDocCategoryKeys = new Set(
+    documents
+      .filter((d) => d.entityType === "COMPANY" && d.companyId)
+      .map((d) => `${d.companyId}:${d.category}`)
+  );
 
   for (const company of companies) {
     const dateFields: Array<{ category: string; date: Date | null }> = [
@@ -245,6 +253,9 @@ export async function runExpiryCheck(
     ];
 
     for (const field of dateFields) {
+      if (companyDocCategoryKeys.has(`${company.id}:${field.category}`)) {
+        continue;
+      }
       const slotKey = `COMPANY:${company.id}:${field.category}`;
       if (field.date) {
         validTargetExpiryMap.set(slotKey, formatDateOnly(field.date)!);

@@ -5,6 +5,7 @@ import {
   fetchDocumentBinaryStream,
   getActiveDocumentOrThrow,
   replaceDocumentById,
+  updateDocumentMetadataById,
   uploadDocument,
 } from "../services/document.service";
 import { serializeDocument } from "../utils/serializers";
@@ -42,6 +43,24 @@ export async function replaceDocumentController(
       req.ip
     );
     sendSuccess(res, doc, 200, "Document replaced successfully");
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function updateDocumentMetadataController(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const doc = await updateDocumentMetadataById(
+      req.admin!,
+      String(req.params.id),
+      req.body,
+      req.ip
+    );
+    sendSuccess(res, doc, 200, "Document dates updated successfully");
   } catch (err) {
     next(err);
   }

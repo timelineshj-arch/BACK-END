@@ -10,9 +10,11 @@ import {
   listCompanyAdditionalFields,
   listCompanyDropdownOptions,
   listCompanyOwners,
+  revealCompanyAdditionalFieldPassword,
   softDeleteCompany,
   updateCompany,
   updateCompanyAdditionalField,
+  updateCompanyEChannelDates,
   updateCompanyOwner,
 } from "../services/company.service";
 import { createEmployee, listEmployees } from "../services/employee.service";
@@ -84,6 +86,24 @@ export async function updateCompanyController(
       req.ip
     );
     sendSuccess(res, updated, 200, "Company updated successfully");
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function updateCompanyEChannelDatesController(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const updated = await updateCompanyEChannelDates(
+      req.admin!,
+      String(req.params.id),
+      req.body,
+      req.ip
+    );
+    sendSuccess(res, updated, 200, "E-Channel dates updated successfully");
   } catch (err) {
     next(err);
   }
@@ -217,6 +237,24 @@ export async function updateCompanyAdditionalFieldController(
       req.ip
     );
     sendSuccess(res, field, 200, "Additional field updated successfully");
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function revealCompanyAdditionalFieldController(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const result = await revealCompanyAdditionalFieldPassword(
+      req.admin!,
+      String(req.params.id),
+      String(req.params.fieldId),
+      req.ip
+    );
+    sendSuccess(res, result);
   } catch (err) {
     next(err);
   }

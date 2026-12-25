@@ -4,6 +4,8 @@ import helmet from "helmet";
 import cookieParser from "cookie-parser";
 import { ALLOWED_ORIGINS } from "./config/env";
 import { verifyCsrf } from "./middleware/auth";
+import { preventDuplicateSubmissions } from "./middleware/idempotency";
+import { requestPerfLogger } from "./middleware/perfLogger";
 import { errorHandler, notFoundHandler } from "./middleware/errorHandler";
 import authRoutes from "./routes/auth.routes";
 import dashboardRoutes from "./routes/dashboard.routes";
@@ -46,6 +48,7 @@ export function createApp() {
   );
 
   app.use(cookieParser());
+  app.use(requestPerfLogger);
   app.use(express.json({ limit: "2mb" }));
   app.use(express.urlencoded({ extended: true, limit: "2mb" }));
 
@@ -60,6 +63,7 @@ export function createApp() {
   });
 
   app.use("/api/v1", verifyCsrf);
+  app.use("/api/v1", preventDuplicateSubmissions);
 
   app.use("/api/v1/auth", authRoutes);
   app.use("/api/v1/dashboard", dashboardRoutes);

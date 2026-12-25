@@ -6,6 +6,7 @@ import { validateBody, validateParams } from "../middleware/validate";
 import {
   documentIdParamSchema,
   replaceDocumentBodySchema,
+  updateDocumentMetadataSchema,
   uploadDocumentBodySchema,
 } from "../validators/document.validator";
 import {
@@ -13,6 +14,7 @@ import {
   downloadDocumentController,
   getDocumentController,
   replaceDocumentController,
+  updateDocumentMetadataController,
   uploadDocumentController,
 } from "../controllers/document.controller";
 
@@ -43,6 +45,14 @@ router.post(
   upload.single("file"),
   validateBody(replaceDocumentBodySchema),
   replaceDocumentController
+);
+
+router.patch(
+  "/:id",
+  requirePermission("documents.upload"),
+  validateParams(documentIdParamSchema),
+  validateBody(updateDocumentMetadataSchema),
+  updateDocumentMetadataController
 );
 
 router.get(

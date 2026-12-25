@@ -18,7 +18,7 @@ interface CacheEntry {
   expiresAt: number;
 }
 
-const CACHE_TTL_MS = 20_000;
+const CACHE_TTL_MS = 60_000;
 const cache = new Map<string, CacheEntry>();
 
 export function getCachedAdmin(adminId: string): CachedAdminRecord | null {

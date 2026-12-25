@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "../config/prisma";
+import { formatDateOnly } from "../utils/date";
 import { NotFoundError } from "../utils/errors";
 import { serializeNotification } from "../utils/serializers";
 
@@ -17,52 +18,120 @@ export async function listNotifications(params: {
   page: number;
   limit: number;
 }) {
-  const where: Prisma.NotificationWhereInput = { status: "ACTIVE" };
+  const sqlFilters: Prisma.Sql[] = [Prisma.sql`n.status = 'ACTIVE'`];
 
   if (params.entityType !== "all") {
-    where.entityType = params.entityType;
+    sqlFilters.push(Prisma.sql`n.entity_type::text = ${params.entityType}`);
   }
   if (params.milestone !== "all") {
-    where.milestone = params.milestone;
+    sqlFilters.push(Prisma.sql`n.milestone::text = ${params.milestone}`);
   }
   if (params.readState === "unread") {
-    where.isRead = false;
+    sqlFilters.push(Prisma.sql`n.is_read = false`);
   } else if (params.readState === "read") {
-    where.isRead = true;
+    sqlFilters.push(Prisma.sql`n.is_read = true`);
   }
 
   if (params.search?.trim()) {
-    const q = params.search.trim();
-    where.OR = [
-      { title: { contains: q, mode: "insensitive" } },
-      { message: { contains: q, mode: "insensitive" } },
-      { documentLabel: { contains: q, mode: "insensitive" } },
-      { company: { name: { contains: q, mode: "insensitive" } } },
-      { employee: { name: { contains: q, mode: "insensitive" } } },
-    ];
+    const qPattern = `%${params.search.trim()}%`;
+    sqlFilters.push(
+      Prisma.sql`(n.title ILIKE ${qPattern} OR n.message ILIKE ${qPattern} OR n.document_label ILIKE ${qPattern} OR COALESCE(c.name, '') ILIKE ${qPattern} OR COALESCE(e.name, '') ILIKE ${qPattern})`
+    );
   }
 
+  const whereSql = Prisma.join(sqlFilters, " AND ");
   const skip = (params.page - 1) * params.limit;
-  const [total, items] = await Promise.all([
-    prisma.notification.count({ where }),
-    prisma.notification.findMany({
-      where,
-      include: {
-        company: { select: { id: true, name: true } },
-        employee: { select: { id: true, name: true, companyId: true } },
-      },
-      orderBy: [
-        { isRead: "asc" },
-        { daysRemaining: "asc" },
-        { createdDate: "desc" },
-      ],
-      skip,
-      take: params.limit,
-    }),
-  ]);
+
+  interface NotifListRow {
+    id: string;
+    entity_type: "COMPANY" | "EMPLOYEE";
+    company_id: string | null;
+    company_name: string | null;
+    employee_id: string | null;
+    employee_name: string | null;
+    document_id: string | null;
+    document_category: string;
+    document_label: string;
+    milestone: string;
+    severity: string;
+    title: string;
+    message: string;
+    expiry_date: Date;
+    days_remaining: number;
+    is_read: boolean;
+    read_at: Date | null;
+    read_by: string | null;
+    status: string;
+    created_date: Date;
+    updated_date: Date;
+    created_by: string;
+    latest_updated_by: string;
+    total_count: number;
+  }
+
+  const rows = await prisma.$queryRaw<NotifListRow[]>`
+    SELECT
+      n.id,
+      n.entity_type::text AS entity_type,
+      n.company_id,
+      c.name AS company_name,
+      n.employee_id,
+      e.name AS employee_name,
+      n.document_id,
+      n.document_category,
+      n.document_label,
+      n.milestone::text AS milestone,
+      n.severity::text AS severity,
+      n.title,
+      n.message,
+      n.expiry_date,
+      n.days_remaining,
+      n.is_read,
+      n.read_at,
+      n.read_by,
+      n.status::text AS status,
+      n.created_date,
+      n.updated_date,
+      n.created_by,
+      n.latest_updated_by,
+      COUNT(*) OVER()::int AS total_count
+    FROM notifications n
+    LEFT JOIN companies c ON c.id = n.company_id
+    LEFT JOIN employees e ON e.id = n.employee_id
+    WHERE ${whereSql}
+    ORDER BY n.is_read ASC, n.days_remaining ASC, n.created_date DESC
+    LIMIT ${params.limit}
+    OFFSET ${skip}
+  `;
+
+  const total = Number(rows[0]?.total_count ?? 0);
 
   return {
-    items: items.map(serializeNotification),
+    items: rows.map((n) => ({
+      id: n.id,
+      entityType: n.entity_type,
+      companyId: n.company_id,
+      companyName: n.company_name,
+      employeeId: n.employee_id,
+      employeeName: n.employee_name,
+      documentId: n.document_id,
+      documentCategory: n.document_category,
+      documentLabel: n.document_label,
+      milestone: n.milestone,
+      severity: n.severity,
+      title: n.title,
+      message: n.message,
+      expiryDate: formatDateOnly(n.expiry_date),
+      daysRemaining: Number(n.days_remaining),
+      isRead: n.is_read,
+      readAt: n.read_at ? new Date(n.read_at).toISOString() : null,
+      readBy: n.read_by ?? null,
+      status: n.status,
+      created_date: new Date(n.created_date).toISOString(),
+      updated_date: new Date(n.updated_date).toISOString(),
+      created_by: n.created_by,
+      latest_updated_by: n.latest_updated_by,
+    })),
     meta: {
       page: params.page,
       limit: params.limit,

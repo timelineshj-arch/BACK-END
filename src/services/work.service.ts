@@ -38,61 +38,109 @@ export async function listWorks(params: {
   page: number;
   limit: number;
 }) {
-  const where: Prisma.WorkWhereInput = {
-    isDeleted: false,
-    company: { isDeleted: false },
-  };
+  const sqlFilters: Prisma.Sql[] = [
+    Prisma.sql`w.is_deleted = false`,
+    Prisma.sql`c.is_deleted = false`,
+  ];
 
-  if (params.viewMode === "today") {
-    where.todoDate = parseDateOnly(getTodayDateInTimezone());
-  } else if (params.viewMode === "date" && params.selectedDate) {
-    where.todoDate = parseDateOnly(params.selectedDate);
-  }
+  const effectiveDate = params.dateFilter
+    ? parseDateOnly(params.dateFilter)
+    : params.viewMode === "today"
+      ? parseDateOnly(getTodayDateInTimezone())
+      : params.viewMode === "date" && params.selectedDate
+        ? parseDateOnly(params.selectedDate)
+        : null;
 
-  if (params.dateFilter) {
-    where.todoDate = parseDateOnly(params.dateFilter);
+  if (effectiveDate) {
+    sqlFilters.push(Prisma.sql`w.todo_date = ${effectiveDate}`);
   }
 
   if (params.companyId) {
-    where.companyId = params.companyId;
+    sqlFilters.push(Prisma.sql`w.company_id = ${params.companyId}::uuid`);
   }
 
   if (params.completionStatus) {
-    where.completionStatus = params.completionStatus;
+    sqlFilters.push(
+      Prisma.sql`w.completion_status::text = ${params.completionStatus}`
+    );
   }
 
   if (params.status) {
-    where.status = params.status;
+    sqlFilters.push(Prisma.sql`w.status::text = ${params.status}`);
   }
 
   if (params.search?.trim()) {
-    const q = params.search.trim();
-    where.OR = [
-      { description: { contains: q, mode: "insensitive" } },
-      { company: { name: { contains: q, mode: "insensitive" } } },
-    ];
+    const qPattern = `%${params.search.trim()}%`;
+    sqlFilters.push(
+      Prisma.sql`(w.description ILIKE ${qPattern} OR c.name ILIKE ${qPattern})`
+    );
   }
 
+  const whereSql = Prisma.join(sqlFilters, " AND ");
   const skip = (params.page - 1) * params.limit;
-  const [total, items] = await Promise.all([
-    prisma.work.count({ where }),
-    prisma.work.findMany({
-      where,
-      include: {
-        company: { select: { id: true, name: true } },
-      },
-      orderBy: [
-        { todoDate: "desc" },
-        { createdDate: "desc" },
-        { id: "desc" },
-      ],
-      skip,
-      take: params.limit,
-    }),
-  ]);
+
+  interface WorkListRow {
+    id: string;
+    legacy_client_id: string | null;
+    company_id: string;
+    company_name: string;
+    description: string;
+    todo_date: Date;
+    completion_status: CompletionStatus;
+    status: WorkStatus;
+    completed_at: Date | null;
+    completed_by: string | null;
+    created_date: Date;
+    updated_date: Date;
+    created_by: string;
+    latest_updated_by: string;
+    total_count: number;
+  }
+
+  const rows = await prisma.$queryRaw<WorkListRow[]>`
+    SELECT
+      w.id,
+      w.legacy_client_id,
+      w.company_id,
+      c.name AS company_name,
+      w.description,
+      w.todo_date,
+      w.completion_status::text AS completion_status,
+      w.status::text AS status,
+      w.completed_at,
+      w.completed_by,
+      w.created_date,
+      w.updated_date,
+      w.created_by,
+      w.latest_updated_by,
+      COUNT(*) OVER()::int AS total_count
+    FROM works w
+    INNER JOIN companies c ON c.id = w.company_id
+    WHERE ${whereSql}
+    ORDER BY w.todo_date DESC, w.completion_status ASC, w.created_date DESC, w.id DESC
+    LIMIT ${params.limit}
+    OFFSET ${skip}
+  `;
+
+  const total = Number(rows[0]?.total_count ?? 0);
 
   return {
-    items: items.map(serializeWork),
+    items: rows.map((w) => ({
+      id: w.id,
+      legacyClientId: w.legacy_client_id ?? null,
+      companyId: w.company_id,
+      companyName: w.company_name,
+      description: w.description,
+      todoDate: formatDateOnly(w.todo_date)!,
+      completionStatus: w.completion_status,
+      status: w.status,
+      completedAt: w.completed_at ? new Date(w.completed_at).toISOString() : null,
+      completed_by: w.completed_by ?? null,
+      created_date: new Date(w.created_date).toISOString(),
+      updated_date: new Date(w.updated_date).toISOString(),
+      created_by: w.created_by,
+      latest_updated_by: w.latest_updated_by,
+    })),
     meta: {
       page: params.page,
       limit: params.limit,
@@ -152,41 +200,42 @@ export async function createWork(
       include: { company: { select: { id: true, name: true } } },
     });
 
-    await tx.workHistory.create({
-      data: {
-        workId: work.id,
-        action: "CREATED",
-        newValues: {
-          companyId: company.id,
-          companyName: company.name,
-          description: work.description,
-          todoDate: data.todoDate,
-          completionStatus: work.completionStatus,
-          status: work.status,
+    await Promise.all([
+      tx.workHistory.create({
+        data: {
+          workId: work.id,
+          action: "CREATED",
+          newValues: {
+            companyId: company.id,
+            companyName: company.name,
+            description: work.description,
+            todoDate: data.todoDate,
+            completionStatus: work.completionStatus,
+            status: work.status,
+          },
+          performedByAdminId: actor.id,
+          performedByEmail: actor.email,
+          createdBy: actor.email,
+          latestUpdatedBy: actor.email,
         },
-        performedByAdminId: actor.id,
-        performedByEmail: actor.email,
-        createdBy: actor.email,
-        latestUpdatedBy: actor.email,
-      },
-    });
-
-    await recordAuditLog(
-      {
-        adminId: actor.id,
-        adminEmail: actor.email,
-        action: "WORK_CREATED",
-        entityType: "Work",
-        entityId: work.id,
-        newValues: {
-          companyId: company.id,
-          companyName: company.name,
-          todoDate: data.todoDate,
+      }),
+      recordAuditLog(
+        {
+          adminId: actor.id,
+          adminEmail: actor.email,
+          action: "WORK_CREATED",
+          entityType: "Work",
+          entityId: work.id,
+          newValues: {
+            companyId: company.id,
+            companyName: company.name,
+            todoDate: data.todoDate,
+          },
+          ipAddress,
         },
-        ipAddress,
-      },
-      tx
-    );
+        tx
+      ),
+    ]);
 
     return work;
   });
@@ -243,32 +292,33 @@ export async function updateWork(
       todoDate: data.todoDate,
     };
 
-    await tx.workHistory.create({
-      data: {
-        workId,
-        action: "UPDATED",
-        oldValues,
-        newValues,
-        performedByAdminId: actor.id,
-        performedByEmail: actor.email,
-        createdBy: actor.email,
-        latestUpdatedBy: actor.email,
-      },
-    });
-
-    await recordAuditLog(
-      {
-        adminId: actor.id,
-        adminEmail: actor.email,
-        action: "WORK_UPDATED",
-        entityType: "Work",
-        entityId: workId,
-        oldValues,
-        newValues,
-        ipAddress,
-      },
-      tx
-    );
+    await Promise.all([
+      tx.workHistory.create({
+        data: {
+          workId,
+          action: "UPDATED",
+          oldValues,
+          newValues,
+          performedByAdminId: actor.id,
+          performedByEmail: actor.email,
+          createdBy: actor.email,
+          latestUpdatedBy: actor.email,
+        },
+      }),
+      recordAuditLog(
+        {
+          adminId: actor.id,
+          adminEmail: actor.email,
+          action: "WORK_UPDATED",
+          entityType: "Work",
+          entityId: workId,
+          oldValues,
+          newValues,
+          ipAddress,
+        },
+        tx
+      ),
+    ]);
 
     return work;
   });
@@ -295,50 +345,63 @@ export async function completeWork(
 
   const now = new Date();
   const updated = await prisma.$transaction(async (tx) => {
-    const work = await tx.work.update({
-      where: { id: workId },
+    const claimed = await tx.work.updateMany({
+      where: {
+        id: workId,
+        isDeleted: false,
+        completionStatus: "pending",
+      },
       data: {
         completionStatus: "complete",
         completedAt: now,
         completedBy: actor.email,
         latestUpdatedBy: actor.email,
       },
+    });
+
+    if (claimed.count === 0) {
+      throw new BadRequestError("Work is already marked as complete");
+    }
+
+    const work = await tx.work.findUniqueOrThrow({
+      where: { id: workId },
       include: { company: { select: { id: true, name: true } } },
     });
 
-    await tx.workHistory.create({
-      data: {
-        workId,
-        action: "COMPLETED",
-        oldValues: { completionStatus: "pending" },
-        newValues: {
-          completionStatus: "complete",
-          completedAt: now.toISOString(),
-          completedBy: actor.email,
+    await Promise.all([
+      tx.workHistory.create({
+        data: {
+          workId,
+          action: "COMPLETED",
+          oldValues: { completionStatus: "pending" },
+          newValues: {
+            completionStatus: "complete",
+            completedAt: now.toISOString(),
+            completedBy: actor.email,
+          },
+          performedByAdminId: actor.id,
+          performedByEmail: actor.email,
+          createdBy: actor.email,
+          latestUpdatedBy: actor.email,
         },
-        performedByAdminId: actor.id,
-        performedByEmail: actor.email,
-        createdBy: actor.email,
-        latestUpdatedBy: actor.email,
-      },
-    });
-
-    await recordAuditLog(
-      {
-        adminId: actor.id,
-        adminEmail: actor.email,
-        action: "WORK_COMPLETED",
-        entityType: "Work",
-        entityId: workId,
-        oldValues: { completionStatus: "pending" },
-        newValues: {
-          completionStatus: "complete",
-          completedBy: actor.email,
+      }),
+      recordAuditLog(
+        {
+          adminId: actor.id,
+          adminEmail: actor.email,
+          action: "WORK_COMPLETED",
+          entityType: "Work",
+          entityId: workId,
+          oldValues: { completionStatus: "pending" },
+          newValues: {
+            completionStatus: "complete",
+            completedBy: actor.email,
+          },
+          ipAddress,
         },
-        ipAddress,
-      },
-      tx
-    );
+        tx
+      ),
+    ]);
 
     return work;
   });
@@ -385,41 +448,57 @@ export async function updateWorkStatus(
   }
 
   const updated = await prisma.$transaction(async (tx) => {
-    const work = await tx.work.update({
-      where: { id: workId },
+    const claimed = await tx.work.updateMany({
+      where: {
+        id: workId,
+        isDeleted: false,
+        completionStatus: "complete",
+        status: existing.status,
+      },
       data: {
         status: nextStatus,
         latestUpdatedBy: actor.email,
       },
+    });
+
+    if (claimed.count === 0) {
+      throw new BadRequestError(
+        "Work status changed concurrently. Please refresh and try again."
+      );
+    }
+
+    const work = await tx.work.findUniqueOrThrow({
+      where: { id: workId },
       include: { company: { select: { id: true, name: true } } },
     });
 
-    await tx.workHistory.create({
-      data: {
-        workId,
-        action: "STATUS_CHANGED",
-        oldValues: { status: existing.status },
-        newValues: { status: nextStatus },
-        performedByAdminId: actor.id,
-        performedByEmail: actor.email,
-        createdBy: actor.email,
-        latestUpdatedBy: actor.email,
-      },
-    });
-
-    await recordAuditLog(
-      {
-        adminId: actor.id,
-        adminEmail: actor.email,
-        action: "WORK_STATUS_CHANGED",
-        entityType: "Work",
-        entityId: workId,
-        oldValues: { status: existing.status },
-        newValues: { status: nextStatus },
-        ipAddress,
-      },
-      tx
-    );
+    await Promise.all([
+      tx.workHistory.create({
+        data: {
+          workId,
+          action: "STATUS_CHANGED",
+          oldValues: { status: existing.status },
+          newValues: { status: nextStatus },
+          performedByAdminId: actor.id,
+          performedByEmail: actor.email,
+          createdBy: actor.email,
+          latestUpdatedBy: actor.email,
+        },
+      }),
+      recordAuditLog(
+        {
+          adminId: actor.id,
+          adminEmail: actor.email,
+          action: "WORK_STATUS_CHANGED",
+          entityType: "Work",
+          entityId: workId,
+          oldValues: { status: existing.status },
+          newValues: { status: nextStatus },
+          ipAddress,
+        },
+        tx
+      ),
+    ]);
 
     return work;
   });
@@ -451,31 +530,32 @@ export async function softDeleteWork(
       },
     });
 
-    await tx.workHistory.create({
-      data: {
-        workId,
-        action: "DELETED",
-        oldValues: { isDeleted: false },
-        newValues: { isDeleted: true },
-        performedByAdminId: actor.id,
-        performedByEmail: actor.email,
-        createdBy: actor.email,
-        latestUpdatedBy: actor.email,
-      },
-    });
-
-    await recordAuditLog(
-      {
-        adminId: actor.id,
-        adminEmail: actor.email,
-        action: "WORK_DELETED",
-        entityType: "Work",
-        entityId: workId,
-        oldValues: { description: existing.description },
-        ipAddress,
-      },
-      tx
-    );
+    await Promise.all([
+      tx.workHistory.create({
+        data: {
+          workId,
+          action: "DELETED",
+          oldValues: { isDeleted: false },
+          newValues: { isDeleted: true },
+          performedByAdminId: actor.id,
+          performedByEmail: actor.email,
+          createdBy: actor.email,
+          latestUpdatedBy: actor.email,
+        },
+      }),
+      recordAuditLog(
+        {
+          adminId: actor.id,
+          adminEmail: actor.email,
+          action: "WORK_DELETED",
+          entityType: "Work",
+          entityId: workId,
+          oldValues: { description: existing.description },
+          ipAddress,
+        },
+        tx
+      ),
+    ]);
   });
 }
 

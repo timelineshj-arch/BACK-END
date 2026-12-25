@@ -45,4 +45,15 @@ export const uploadDocumentBodySchema = z
 export const replaceDocumentBodySchema = z.object({
   issueDate: isoDateOptional,
   expiryDate: isoDateOptional,
+  replaceFile: z
+    .union([z.boolean(), z.enum(["true", "false"])])
+    .optional()
+    .transform((val) =>
+      val === undefined ? undefined : val === true || val === "true"
+    ),
+});
+
+export const updateDocumentMetadataSchema = z.object({
+  issueDate: isoDateOptional.nullable(),
+  expiryDate: isoDateOptional.nullable(),
 });

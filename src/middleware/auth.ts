@@ -1,13 +1,13 @@
 import { NextFunction, Request, Response } from "express";
-import { prisma } from "../config/prisma";
 import { verifyAccessToken } from "../utils/jwt";
 import { ForbiddenError, UnauthorizedError } from "../utils/errors";
-import { ALL_PERMISSIONS, Permission } from "../types/permissions";
+import { Permission } from "../types/permissions";
 import {
   CachedAdminRecord,
   getCachedAdmin,
   setCachedAdmin,
 } from "../utils/adminCache";
+import { findAdminWithPermissionsById } from "../utils/adminLookup";
 
 export const ACCESS_COOKIE_NAME = "tbs_access_token";
 export const REFRESH_COOKIE_NAME = "tbs_refresh_token";
@@ -46,32 +46,11 @@ export async function authenticate(
 
     let record = getCachedAdmin(decoded.sub);
     if (!record) {
-      const admin = await prisma.admin.findUnique({
-        where: { id: decoded.sub },
-        include: { permissions: { select: { permission: true } } },
-      });
-
-      if (!admin || !admin.isActive) {
+      const found = await findAdminWithPermissionsById(decoded.sub);
+      if (!found || !found.record.isActive) {
         throw new UnauthorizedError("Account is inactive or no longer exists");
       }
-
-      const permissions: Permission[] =
-        admin.role === "SUPER_ADMIN"
-          ? [...ALL_PERMISSIONS]
-          : admin.permissions.map((p) => p.permission as Permission);
-
-      record = {
-        id: admin.id,
-        name: admin.name,
-        email: admin.email,
-        role: admin.role,
-        isActive: admin.isActive,
-        permissions,
-        createdDate: admin.createdDate,
-        updatedDate: admin.updatedDate,
-        createdBy: admin.createdBy,
-        latestUpdatedBy: admin.latestUpdatedBy,
-      };
+      record = found.record;
       setCachedAdmin(record);
     }
 

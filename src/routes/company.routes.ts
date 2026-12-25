@@ -17,7 +17,9 @@ import {
   listCompaniesQuerySchema,
   ownerInputSchema,
   ownerParamsSchema,
+  updateAdditionalFieldSchema,
   updateCompanySchema,
+  updateEChannelDatesSchema,
 } from "../validators/company.validator";
 import {
   createEmployeeSchema,
@@ -37,8 +39,10 @@ import {
   listCompanyDropdownController,
   listCompanyEmployeesController,
   listCompanyOwnersController,
+  revealCompanyAdditionalFieldController,
   updateCompanyAdditionalFieldController,
   updateCompanyController,
+  updateCompanyEChannelDatesController,
   updateCompanyOwnerController,
 } from "../controllers/company.controller";
 
@@ -87,6 +91,14 @@ router.put(
   validateParams(companyIdParamSchema),
   validateBody(updateCompanySchema),
   updateCompanyController
+);
+
+router.patch(
+  "/:id/e-channel-dates",
+  requireAnyPermission("companies.edit", "documents.upload"),
+  validateParams(companyIdParamSchema),
+  validateBody(updateEChannelDatesSchema),
+  updateCompanyEChannelDatesController
 );
 
 router.delete(
@@ -142,8 +154,14 @@ router.put(
   "/:id/additional-fields/:fieldId",
   requirePermission("company_additional_data.manage"),
   validateParams(additionalFieldParamsSchema),
-  validateBody(additionalFieldInputSchema),
+  validateBody(updateAdditionalFieldSchema),
   updateCompanyAdditionalFieldController
+);
+router.get(
+  "/:id/additional-fields/:fieldId/reveal",
+  requirePermission("companies.view"),
+  validateParams(additionalFieldParamsSchema),
+  revealCompanyAdditionalFieldController
 );
 router.delete(
   "/:id/additional-fields/:fieldId",

@@ -16,7 +16,12 @@ import {
 } from "../utils/jwt";
 import { recordAuditLog } from "../utils/audit";
 import { serializeAdmin } from "../utils/serializers";
-import { invalidateAdminCache } from "../utils/adminCache";
+import { invalidateAdminCache, setCachedAdmin } from "../utils/adminCache";
+import {
+  findAdminWithPermissionsByEmail,
+  findAdminWithPermissionsById,
+  serializeCachedAdminRecord,
+} from "../utils/adminLookup";
 
 const BCRYPT_ROUNDS = 12;
 
@@ -88,14 +93,13 @@ export async function loginAdmin(
   meta: { userAgent?: string; ipAddress?: string }
 ) {
   const email = emailInput.trim().toLowerCase();
-  const admin = await prisma.admin.findUnique({
-    where: { email },
-    include: { permissions: true },
-  });
+  const found = await findAdminWithPermissionsByEmail(email);
 
-  if (!admin) {
+  if (!found) {
     throw new UnauthorizedError("Invalid email or password");
   }
+
+  const admin = found.record;
 
   if (!admin.isActive) {
     throw new UnauthorizedError(
@@ -103,15 +107,16 @@ export async function loginAdmin(
     );
   }
 
-  const passwordValid = await bcrypt.compare(password, admin.passwordHash);
+  const passwordValid = await bcrypt.compare(password, found.passwordHash);
   if (!passwordValid) {
     throw new UnauthorizedError("Invalid email or password");
   }
 
+  setCachedAdmin(admin);
   const tokens = await issueSessionTokens(admin, meta, { auditLogin: true });
 
   return {
-    admin: serializeAdmin(admin),
+    admin: serializeCachedAdminRecord(admin),
     tokens,
   };
 }
@@ -162,10 +167,16 @@ export async function refreshSession(
     },
   });
 
-  const tokens = await issueSessionTokens(stored.admin, meta);
+  const found = await findAdminWithPermissionsById(stored.admin.id);
+  if (!found || !found.record.isActive) {
+    throw new UnauthorizedError("Account is inactive or invalid");
+  }
+  setCachedAdmin(found.record);
+
+  const tokens = await issueSessionTokens(found.record, meta);
 
   return {
-    admin: serializeAdmin(stored.admin),
+    admin: serializeCachedAdminRecord(found.record),
     tokens,
   };
 }
@@ -199,14 +210,12 @@ export async function logoutAdmin(
 }
 
 export async function getCurrentAdmin(adminId: string) {
-  const admin = await prisma.admin.findUnique({
-    where: { id: adminId },
-    include: { permissions: true },
-  });
-  if (!admin || !admin.isActive) {
+  const found = await findAdminWithPermissionsById(adminId);
+  if (!found || !found.record.isActive) {
     throw new UnauthorizedError("Session is no longer valid");
   }
-  return serializeAdmin(admin);
+  setCachedAdmin(found.record);
+  return serializeCachedAdminRecord(found.record);
 }
 
 export async function updateOwnProfile(
