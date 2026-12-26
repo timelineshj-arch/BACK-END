@@ -7,7 +7,18 @@ import {
   parseDateOnly,
 } from "../utils/date";
 import { recordAuditLog } from "../utils/audit";
-import { serializeWork, serializeWorkHistory } from "../utils/serializers";
+import {
+  deriveWorkHistoryDescription,
+  serializeWork,
+  serializeWorkHistory,
+} from "../utils/serializers";
+
+const WORK_STATUS_LABELS: Record<WorkStatus, string> = {
+  under_process: "Under Process",
+  returned_to_modify: "Returned to Modify",
+  rejected: "Rejected",
+  approved: "Approved",
+};
 
 const ALLOWED_STATUS_TRANSITIONS: Record<WorkStatus, readonly WorkStatus[]> = {
   under_process: ["returned_to_modify", "approved", "rejected"],
@@ -72,7 +83,7 @@ export async function listWorks(params: {
   if (params.search?.trim()) {
     const qPattern = `%${params.search.trim()}%`;
     sqlFilters.push(
-      Prisma.sql`(w.description ILIKE ${qPattern} OR c.name ILIKE ${qPattern})`
+      Prisma.sql`(COALESCE(w.title, '') ILIKE ${qPattern} OR w.description ILIKE ${qPattern} OR c.name ILIKE ${qPattern})`
     );
   }
 
@@ -84,6 +95,7 @@ export async function listWorks(params: {
     legacy_client_id: string | null;
     company_id: string;
     company_name: string;
+    title: string | null;
     description: string;
     todo_date: Date;
     completion_status: CompletionStatus;
@@ -103,6 +115,7 @@ export async function listWorks(params: {
       w.legacy_client_id,
       w.company_id,
       c.name AS company_name,
+      w.title,
       w.description,
       w.todo_date,
       w.completion_status::text AS completion_status,
@@ -130,6 +143,7 @@ export async function listWorks(params: {
       legacyClientId: w.legacy_client_id ?? null,
       companyId: w.company_id,
       companyName: w.company_name,
+      title: w.title ?? null,
       description: w.description,
       todoDate: formatDateOnly(w.todo_date)!,
       completionStatus: w.completion_status,
@@ -150,26 +164,267 @@ export async function listWorks(params: {
   };
 }
 
-export async function getWorkById(workId: string) {
-  const work = await prisma.work.findFirst({
-    where: { id: workId, isDeleted: false, company: { isDeleted: false } },
-    include: {
-      company: { select: { id: true, name: true } },
-      history: { orderBy: { createdDate: "desc" } },
+export async function listWorksSections(params: {
+  search?: string;
+  companyId?: string;
+  completionStatus?: CompletionStatus | "";
+  status?: WorkStatus | "";
+  todayLimit: number;
+  upcomingLimit: number;
+  previousLimit: number;
+}) {
+  const referenceDateStr = getTodayDateInTimezone();
+  const referenceDate = parseDateOnly(referenceDateStr);
+
+  const sqlFilters: Prisma.Sql[] = [
+    Prisma.sql`w.is_deleted = false`,
+    Prisma.sql`c.is_deleted = false`,
+  ];
+
+  if (params.companyId) {
+    sqlFilters.push(Prisma.sql`w.company_id = ${params.companyId}::uuid`);
+  }
+
+  if (params.completionStatus) {
+    sqlFilters.push(
+      Prisma.sql`w.completion_status::text = ${params.completionStatus}`
+    );
+  }
+
+  if (params.status) {
+    sqlFilters.push(Prisma.sql`w.status::text = ${params.status}`);
+  }
+
+  if (params.search?.trim()) {
+    const qPattern = `%${params.search.trim()}%`;
+    sqlFilters.push(
+      Prisma.sql`(COALESCE(w.title, '') ILIKE ${qPattern} OR w.description ILIKE ${qPattern} OR c.name ILIKE ${qPattern})`
+    );
+  }
+
+  const whereSql = Prisma.join(sqlFilters, " AND ");
+
+  interface SerializedWorkJson {
+    id: string;
+    legacyClientId: string | null;
+    companyId: string;
+    companyName: string;
+    title: string | null;
+    description: string;
+    todoDate: string;
+    completionStatus: CompletionStatus;
+    status: WorkStatus;
+    completedAt: string | null;
+    completed_by: string | null;
+    created_date: string;
+    updated_date: string;
+    created_by: string;
+    latest_updated_by: string;
+  }
+
+  interface WorksSectionsRow {
+    today_total: number;
+    upcoming_total: number;
+    previous_total: number;
+    today_items: SerializedWorkJson[];
+    upcoming_items: SerializedWorkJson[];
+    previous_items: SerializedWorkJson[];
+  }
+
+  const rows = await prisma.$queryRaw<WorksSectionsRow[]>`
+    WITH filtered AS (
+      SELECT
+        w.id,
+        w.legacy_client_id AS "legacyClientId",
+        w.company_id AS "companyId",
+        c.name AS "companyName",
+        w.title,
+        w.description,
+        w.todo_date AS raw_todo_date,
+        to_char(w.todo_date, 'YYYY-MM-DD') AS "todoDate",
+        w.completion_status::text AS "completionStatus",
+        w.status::text AS status,
+        CASE WHEN w.completed_at IS NOT NULL THEN to_char(w.completed_at, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') ELSE NULL END AS "completedAt",
+        w.completed_by,
+        w.created_date AS raw_created_date,
+        to_char(w.created_date, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_date,
+        to_char(w.updated_date, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_date,
+        w.created_by,
+        w.latest_updated_by
+      FROM works w
+      INNER JOIN companies c ON c.id = w.company_id
+      WHERE ${whereSql}
+    )
+    SELECT
+      (SELECT COUNT(*)::int FROM filtered WHERE raw_todo_date = ${referenceDate}) AS today_total,
+      (SELECT COUNT(*)::int FROM filtered WHERE raw_todo_date > ${referenceDate}) AS upcoming_total,
+      (SELECT COUNT(*)::int FROM filtered WHERE raw_todo_date < ${referenceDate}) AS previous_total,
+      COALESCE((
+        SELECT json_agg(t) FROM (
+          SELECT id, "legacyClientId", "companyId", "companyName", title, description, "todoDate", "completionStatus", status, "completedAt", completed_by, created_date, updated_date, created_by, latest_updated_by
+          FROM filtered
+          WHERE raw_todo_date = ${referenceDate}
+          ORDER BY "completionStatus" ASC, raw_created_date DESC, id DESC
+          LIMIT ${params.todayLimit}
+        ) t
+      ), '[]'::json) AS today_items,
+      COALESCE((
+        SELECT json_agg(u) FROM (
+          SELECT id, "legacyClientId", "companyId", "companyName", title, description, "todoDate", "completionStatus", status, "completedAt", completed_by, created_date, updated_date, created_by, latest_updated_by
+          FROM filtered
+          WHERE raw_todo_date > ${referenceDate}
+          ORDER BY raw_todo_date ASC, "completionStatus" ASC, raw_created_date DESC, id DESC
+          LIMIT ${params.upcomingLimit}
+        ) u
+      ), '[]'::json) AS upcoming_items,
+      COALESCE((
+        SELECT json_agg(p) FROM (
+          SELECT id, "legacyClientId", "companyId", "companyName", title, description, "todoDate", "completionStatus", status, "completedAt", completed_by, created_date, updated_date, created_by, latest_updated_by
+          FROM filtered
+          WHERE raw_todo_date < ${referenceDate}
+          ORDER BY raw_todo_date DESC, "completionStatus" ASC, raw_created_date DESC, id DESC
+          LIMIT ${params.previousLimit}
+        ) p
+      ), '[]'::json) AS previous_items
+  `;
+
+  const row = rows[0];
+  return {
+    referenceDate: referenceDateStr,
+    today: {
+      items: Array.isArray(row?.today_items) ? row.today_items : [],
+      total: Number(row?.today_total ?? 0),
     },
-  });
-  if (!work) {
+    upcoming: {
+      items: Array.isArray(row?.upcoming_items) ? row.upcoming_items : [],
+      total: Number(row?.upcoming_total ?? 0),
+    },
+    previous: {
+      items: Array.isArray(row?.previous_items) ? row.previous_items : [],
+      total: Number(row?.previous_total ?? 0),
+    },
+  };
+}
+
+export async function getWorkById(workId: string) {
+  interface WorkDetailRow {
+    id: string;
+    legacy_client_id: string | null;
+    company_id: string;
+    company_name: string;
+    title: string | null;
+    description: string;
+    todo_date: Date;
+    completion_status: CompletionStatus;
+    status: WorkStatus;
+    completed_at: Date | null;
+    completed_by: string | null;
+    created_date: Date;
+    updated_date: Date;
+    created_by: string;
+    latest_updated_by: string;
+    history: Array<{
+      id: string;
+      workId: string;
+      action: string;
+      actionDescription: string | null;
+      oldValues: Record<string, unknown> | null;
+      newValues: Record<string, unknown> | null;
+      performedByAdminId: string | null;
+      performedByEmail: string;
+      created_date: string;
+      updated_date: string;
+      created_by: string;
+      latest_updated_by: string;
+    }>;
+  }
+
+  const rows = await prisma.$queryRaw<WorkDetailRow[]>`
+    SELECT
+      w.id,
+      w.legacy_client_id,
+      w.company_id,
+      c.name AS company_name,
+      w.title,
+      w.description,
+      w.todo_date,
+      w.completion_status::text AS completion_status,
+      w.status::text AS status,
+      w.completed_at,
+      w.completed_by,
+      w.created_date,
+      w.updated_date,
+      w.created_by,
+      w.latest_updated_by,
+      COALESCE((
+        SELECT json_agg(
+          json_build_object(
+            'id', h.id,
+            'workId', h.work_id,
+            'action', h.action::text,
+            'actionDescription', h.action_description,
+            'oldValues', h.old_values,
+            'newValues', h.new_values,
+            'performedByAdminId', h.performed_by_admin_id,
+            'performedByEmail', h.performed_by_email,
+            'created_date', to_char(h.created_date, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+            'updated_date', to_char(h.updated_date, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+            'created_by', h.created_by,
+            'latest_updated_by', h.latest_updated_by
+          )
+          ORDER BY h.created_date DESC, h.id DESC
+        )
+        FROM work_histories h
+        WHERE h.work_id = w.id
+      ), '[]'::json) AS history
+    FROM works w
+    INNER JOIN companies c ON c.id = w.company_id
+    WHERE w.id = ${workId}::uuid
+      AND w.is_deleted = false
+      AND c.is_deleted = false
+    LIMIT 1
+  `;
+
+  const row = rows[0];
+  if (!row) {
     throw new NotFoundError("Work not found");
   }
+
+  const rawHistory = Array.isArray(row.history) ? row.history : [];
+
   return {
-    ...serializeWork(work),
-    history: work.history.map(serializeWorkHistory),
+    id: row.id,
+    legacyClientId: row.legacy_client_id ?? null,
+    companyId: row.company_id,
+    companyName: row.company_name,
+    title: row.title ?? null,
+    description: row.description,
+    todoDate: formatDateOnly(row.todo_date)!,
+    completionStatus: row.completion_status,
+    status: row.status,
+    completedAt: row.completed_at
+      ? new Date(row.completed_at).toISOString()
+      : null,
+    completed_by: row.completed_by ?? null,
+    created_date: new Date(row.created_date).toISOString(),
+    updated_date: new Date(row.updated_date).toISOString(),
+    created_by: row.created_by,
+    latest_updated_by: row.latest_updated_by,
+    history: rawHistory.map((item) => ({
+      ...item,
+      actionDescription: deriveWorkHistoryDescription(item),
+    })),
   };
 }
 
 export async function createWork(
   actor: { id: string; email: string },
-  data: { companyId: string; description: string; todoDate: string },
+  data: {
+    companyId: string;
+    title: string;
+    description: string;
+    todoDate: string;
+  },
   ipAddress?: string
 ) {
   const company = await prisma.company.findFirst({
@@ -183,12 +438,15 @@ export async function createWork(
   }
 
   const todoDate = parseDateOnly(data.todoDate);
+  const title = data.title.trim();
+  const description = data.description.trim();
 
   const created = await prisma.$transaction(async (tx) => {
     const work = await tx.work.create({
       data: {
         companyId: company.id,
-        description: data.description.trim(),
+        title,
+        description,
         todoDate,
         completionStatus: "pending",
         status: "under_process",
@@ -205,10 +463,12 @@ export async function createWork(
         data: {
           workId: work.id,
           action: "CREATED",
+          actionDescription: "Created work.",
           newValues: {
+            title: work.title,
+            description: work.description,
             companyId: company.id,
             companyName: company.name,
-            description: work.description,
             todoDate: data.todoDate,
             completionStatus: work.completionStatus,
             status: work.status,
@@ -227,6 +487,7 @@ export async function createWork(
           entityType: "Work",
           entityId: work.id,
           newValues: {
+            title: work.title,
             companyId: company.id,
             companyName: company.name,
             todoDate: data.todoDate,
@@ -246,7 +507,12 @@ export async function createWork(
 export async function updateWork(
   actor: { id: string; email: string },
   workId: string,
-  data: { companyId: string; description: string; todoDate: string },
+  data: {
+    companyId: string;
+    title: string;
+    description: string;
+    todoDate: string;
+  },
   ipAddress?: string
 ) {
   const existing = await prisma.work.findFirst({
@@ -265,14 +531,96 @@ export async function updateWork(
     throw new NotFoundError("Company not found");
   }
 
+  const nextTitle = data.title.trim();
+  const nextDescription = data.description.trim();
+  const prevDateStr = formatDateOnly(existing.todoDate);
+  const titleChanged = (existing.title ?? null) !== nextTitle;
+  const descriptionChanged = existing.description !== nextDescription;
+  const companyChanged = existing.companyId !== targetCompany.id;
+  const dateChanged = prevDateStr !== data.todoDate;
+
+  if (!titleChanged && !descriptionChanged && !companyChanged && !dateChanged) {
+    return serializeWork(existing);
+  }
+
   const todoDate = parseDateOnly(data.todoDate);
+  const baseTimestamp = Date.now();
+  let seqOffset = 0;
+  const historyRows: Prisma.WorkHistoryCreateManyInput[] = [];
+
+  if (companyChanged) {
+    historyRows.push({
+      workId,
+      action: "COMPANY_CHANGED",
+      actionDescription: "Changed assigned company.",
+      oldValues: {
+        companyId: existing.companyId,
+        companyName: existing.company.name,
+      },
+      newValues: {
+        companyId: targetCompany.id,
+        companyName: targetCompany.name,
+      },
+      performedByAdminId: actor.id,
+      performedByEmail: actor.email,
+      createdDate: new Date(baseTimestamp + seqOffset++),
+      createdBy: actor.email,
+      latestUpdatedBy: actor.email,
+    });
+  }
+
+  if (dateChanged) {
+    historyRows.push({
+      workId,
+      action: "DATE_CHANGED",
+      actionDescription: "Changed to-do date.",
+      oldValues: { todoDate: prevDateStr },
+      newValues: { todoDate: data.todoDate },
+      performedByAdminId: actor.id,
+      performedByEmail: actor.email,
+      createdDate: new Date(baseTimestamp + seqOffset++),
+      createdBy: actor.email,
+      latestUpdatedBy: actor.email,
+    });
+  }
+
+  if (titleChanged) {
+    historyRows.push({
+      workId,
+      action: "TITLE_UPDATED",
+      actionDescription: "Updated work title.",
+      oldValues: { title: existing.title ?? null },
+      newValues: { title: nextTitle },
+      performedByAdminId: actor.id,
+      performedByEmail: actor.email,
+      createdDate: new Date(baseTimestamp + seqOffset++),
+      createdBy: actor.email,
+      latestUpdatedBy: actor.email,
+    });
+  }
+
+  if (descriptionChanged) {
+    historyRows.push({
+      workId,
+      action: "DESCRIPTION_UPDATED",
+      actionDescription: "Updated work description.",
+      oldValues: { description: existing.description },
+      newValues: { description: nextDescription },
+      performedByAdminId: actor.id,
+      performedByEmail: actor.email,
+      createdDate: new Date(baseTimestamp + seqOffset++),
+      createdBy: actor.email,
+      latestUpdatedBy: actor.email,
+    });
+  }
 
   const updated = await prisma.$transaction(async (tx) => {
     const work = await tx.work.update({
       where: { id: workId },
       data: {
         companyId: targetCompany.id,
-        description: data.description.trim(),
+        title: nextTitle,
+        description: nextDescription,
         todoDate,
         latestUpdatedBy: actor.email,
       },
@@ -282,29 +630,20 @@ export async function updateWork(
     const oldValues = {
       companyId: existing.companyId,
       companyName: existing.company.name,
+      title: existing.title ?? null,
       description: existing.description,
-      todoDate: formatDateOnly(existing.todoDate),
+      todoDate: prevDateStr,
     };
     const newValues = {
       companyId: targetCompany.id,
       companyName: targetCompany.name,
+      title: work.title,
       description: work.description,
       todoDate: data.todoDate,
     };
 
     await Promise.all([
-      tx.workHistory.create({
-        data: {
-          workId,
-          action: "UPDATED",
-          oldValues,
-          newValues,
-          performedByAdminId: actor.id,
-          performedByEmail: actor.email,
-          createdBy: actor.email,
-          latestUpdatedBy: actor.email,
-        },
-      }),
+      tx.workHistory.createMany({ data: historyRows }),
       recordAuditLog(
         {
           adminId: actor.id,
@@ -373,6 +712,7 @@ export async function completeWork(
         data: {
           workId,
           action: "COMPLETED",
+          actionDescription: "Marked this work as completed.",
           oldValues: { completionStatus: "pending" },
           newValues: {
             completionStatus: "complete",
@@ -472,13 +812,22 @@ export async function updateWorkStatus(
       include: { company: { select: { id: true, name: true } } },
     });
 
+    const statusActionDesc = `Changed status from ${WORK_STATUS_LABELS[existing.status]} to ${WORK_STATUS_LABELS[nextStatus]}.`;
+
     await Promise.all([
       tx.workHistory.create({
         data: {
           workId,
           action: "STATUS_CHANGED",
-          oldValues: { status: existing.status },
-          newValues: { status: nextStatus },
+          actionDescription: statusActionDesc,
+          oldValues: {
+            status: existing.status,
+            label: WORK_STATUS_LABELS[existing.status],
+          },
+          newValues: {
+            status: nextStatus,
+            label: WORK_STATUS_LABELS[nextStatus],
+          },
           performedByAdminId: actor.id,
           performedByEmail: actor.email,
           createdBy: actor.email,
@@ -535,6 +884,7 @@ export async function softDeleteWork(
         data: {
           workId,
           action: "DELETED",
+          actionDescription: "Archived this work.",
           oldValues: { isDeleted: false },
           newValues: { isDeleted: true },
           performedByAdminId: actor.id,
@@ -570,7 +920,7 @@ export async function getWorkHistory(workId: string) {
 
   const history = await prisma.workHistory.findMany({
     where: { workId },
-    orderBy: { createdDate: "desc" },
+    orderBy: [{ createdDate: "desc" }, { id: "desc" }],
   });
   return history.map(serializeWorkHistory);
 }
@@ -584,6 +934,7 @@ export async function migrateLocalWorks(
   items: Array<{
     id: string;
     companyName: string;
+    title?: string;
     description: string;
     todoDate: string;
     completionStatus: CompletionStatus;
@@ -647,6 +998,7 @@ export async function migrateLocalWorks(
         data: {
           legacyClientId: item.id,
           companyId,
+          title: item.title?.trim() || null,
           description: item.description.trim(),
           todoDate: parseDateOnly(item.todoDate),
           completionStatus: item.completionStatus,
@@ -664,8 +1016,10 @@ export async function migrateLocalWorks(
         data: {
           workId: migratedWork.id,
           action: "MIGRATED",
+          actionDescription: "Migrated work from browser storage.",
           newValues: {
             legacyClientId: item.id,
+            title: migratedWork.title,
             companyName: item.companyName.trim(),
             todoDate: item.todoDate,
             completionStatus: item.completionStatus,

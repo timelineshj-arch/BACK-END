@@ -5,6 +5,7 @@ import {
   getWorkById,
   getWorkHistory,
   listWorks,
+  listWorksSections,
   migrateLocalWorks,
   softDeleteWork,
   updateWork,
@@ -21,6 +22,20 @@ export async function listWorksController(
     const query = req.query as unknown as Parameters<typeof listWorks>[0];
     const result = await listWorks(query);
     sendSuccess(res, result.items, 200, undefined, result.meta);
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function listWorksSectionsController(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const query = req.query as unknown as Parameters<typeof listWorksSections>[0];
+    const result = await listWorksSections(query);
+    sendSuccess(res, result);
   } catch (err) {
     next(err);
   }

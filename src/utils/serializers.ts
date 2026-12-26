@@ -164,6 +164,7 @@ export function serializeWork(
     legacyClientId: work.legacyClientId ?? null,
     companyId: work.companyId,
     companyName: work.company?.name ?? "",
+    title: work.title ?? null,
     description: work.description,
     todoDate: formatDateOnly(work.todoDate)!,
     completionStatus: work.completionStatus,
@@ -177,11 +178,69 @@ export function serializeWork(
   };
 }
 
+const WORK_STATUS_LABELS: Record<string, string> = {
+  under_process: "Under Process",
+  returned_to_modify: "Returned to Modify",
+  rejected: "Rejected",
+  approved: "Approved",
+};
+
+export function deriveWorkHistoryDescription(history: {
+  action: string;
+  actionDescription?: string | null;
+  oldValues?: unknown;
+  newValues?: unknown;
+}): string {
+  if (history.actionDescription?.trim()) {
+    return history.actionDescription.trim();
+  }
+  const oldObj =
+    history.oldValues && typeof history.oldValues === "object"
+      ? (history.oldValues as Record<string, unknown>)
+      : null;
+  const newObj =
+    history.newValues && typeof history.newValues === "object"
+      ? (history.newValues as Record<string, unknown>)
+      : null;
+
+  switch (history.action) {
+    case "CREATED":
+      return "Created work.";
+    case "TITLE_UPDATED":
+      return "Updated work title.";
+    case "DESCRIPTION_UPDATED":
+      return "Updated work description.";
+    case "COMPANY_CHANGED":
+      return "Changed assigned company.";
+    case "DATE_CHANGED":
+      return "Changed to-do date.";
+    case "COMPLETED":
+      return "Marked this work as completed.";
+    case "STATUS_CHANGED": {
+      const fromRaw = typeof oldObj?.status === "string" ? oldObj.status : "";
+      const toRaw = typeof newObj?.status === "string" ? newObj.status : "";
+      const fromLabel = WORK_STATUS_LABELS[fromRaw] ?? fromRaw;
+      const toLabel = WORK_STATUS_LABELS[toRaw] ?? toRaw;
+      if (fromLabel && toLabel) {
+        return `Changed status from ${fromLabel} to ${toLabel}.`;
+      }
+      return "Updated work status.";
+    }
+    case "DELETED":
+      return "Archived this work.";
+    case "MIGRATED":
+      return "Migrated work from browser storage.";
+    default:
+      return "Updated work details.";
+  }
+}
+
 export function serializeWorkHistory(history: WorkHistory) {
   return {
     id: history.id,
     workId: history.workId,
     action: history.action,
+    actionDescription: deriveWorkHistoryDescription(history),
     oldValues: history.oldValues,
     newValues: history.newValues,
     performedByAdminId: history.performedByAdminId,

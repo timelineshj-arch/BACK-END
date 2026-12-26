@@ -82,6 +82,7 @@ export async function getDashboardRecentWorks(admin: AuthenticatedAdmin) {
     legacy_client_id: string | null;
     company_id: string;
     company_name: string;
+    title: string | null;
     description: string;
     todo_date: Date;
     completion_status: "pending" | "complete";
@@ -100,6 +101,7 @@ export async function getDashboardRecentWorks(admin: AuthenticatedAdmin) {
       w.legacy_client_id,
       w.company_id,
       c.name AS company_name,
+      w.title,
       w.description,
       w.todo_date,
       w.completion_status::text AS completion_status,
@@ -124,6 +126,7 @@ export async function getDashboardRecentWorks(admin: AuthenticatedAdmin) {
       legacyClientId: w.legacy_client_id ?? null,
       companyId: w.company_id,
       companyName: w.company_name,
+      title: w.title ?? null,
       description: w.description,
       todoDate: formatDateOnly(w.todo_date)!,
       completionStatus: w.completion_status,
@@ -414,6 +417,7 @@ export async function getDashboardOverview(admin: AuthenticatedAdmin) {
       legacyClientId: string | null;
       companyId: string;
       companyName: string;
+      title: string | null;
       description: string;
       todoDate: string;
       completionStatus: "pending" | "complete";
@@ -481,6 +485,7 @@ export async function getDashboardOverview(admin: AuthenticatedAdmin) {
             w.legacy_client_id AS "legacyClientId",
             w.company_id AS "companyId",
             c.name AS "companyName",
+            w.title,
             w.description,
             to_char(w.todo_date, 'YYYY-MM-DD') AS "todoDate",
             w.completion_status::text AS "completionStatus",

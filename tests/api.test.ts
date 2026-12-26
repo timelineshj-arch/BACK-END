@@ -189,6 +189,7 @@ describe("Timeline Businessmen Services – Backend Integration Tests", () => {
           "dashboard.view",
           "works.view",
           "works.create",
+          "works.edit",
           "works.complete",
           "works.update_status",
         ],
@@ -392,28 +393,78 @@ describe("Timeline Businessmen Services – Backend Integration Tests", () => {
     const companyId = createdCompanyIds[0];
     assert.ok(companyId);
 
-    // Create work as Normal Admin
+    // Create work as Normal Admin with required title and description
     const createWorkRes = await apiRequest("/works", {
       method: "POST",
       session: normalSession,
       body: {
         companyId,
-        description: "Trade Licence Renewal Submission",
+        title: "Trade Licence Renewal Submission",
+        description:
+          "Prepare trade licence renewal documents, verify tenancy, and submit portal fees.",
         todoDate: addDaysIso(0),
       },
     });
     assert.equal(createWorkRes.status, 201);
     const work = createWorkRes.json?.data as {
       id: string;
+      title: string | null;
+      description: string;
       completionStatus: string;
       status: string;
       created_by: string;
       completed_by: string | null;
     };
+    assert.equal(work.title, "Trade Licence Renewal Submission");
+    assert.equal(
+      work.description,
+      "Prepare trade licence renewal documents, verify tenancy, and submit portal fees."
+    );
     assert.equal(work.completionStatus, "pending");
     assert.equal(work.status, "under_process");
     assert.equal(work.completed_by, null);
     assert.ok(work.created_by.includes("qa-normal-admin"));
+
+    // Edit title only -> description stays intact and TITLE_UPDATED is recorded
+    const titleEditRes = await apiRequest(`/works/${work.id}`, {
+      method: "PUT",
+      session: superSession,
+      body: {
+        companyId,
+        title: "Trade Licence Renewal – Urgent",
+        description: work.description,
+        todoDate: addDaysIso(0),
+      },
+    });
+    assert.equal(titleEditRes.status, 200);
+    const titleEdited = titleEditRes.json?.data as {
+      title: string;
+      description: string;
+    };
+    assert.equal(titleEdited.title, "Trade Licence Renewal – Urgent");
+    assert.equal(titleEdited.description, work.description);
+
+    // Edit description only -> title stays intact and DESCRIPTION_UPDATED is recorded
+    const descEditRes = await apiRequest(`/works/${work.id}`, {
+      method: "PUT",
+      session: normalSession,
+      body: {
+        companyId,
+        title: titleEdited.title,
+        description: "Updated detailed instructions for licence renewal.",
+        todoDate: addDaysIso(0),
+      },
+    });
+    assert.equal(descEditRes.status, 200);
+    const descEdited = descEditRes.json?.data as {
+      title: string;
+      description: string;
+    };
+    assert.equal(descEdited.title, "Trade Licence Renewal – Urgent");
+    assert.equal(
+      descEdited.description,
+      "Updated detailed instructions for licence renewal."
+    );
 
     // Pending work CANNOT change status
     const blockedStatus = await apiRequest(`/works/${work.id}/status`, {
@@ -476,7 +527,45 @@ describe("Timeline Businessmen Services – Backend Integration Tests", () => {
     });
     assert.equal(lockedRes.status, 400);
 
-    // Work history contains CREATED, COMPLETED, STATUS_CHANGED
+    // Work details & history contain descending timeline entries with accurate authenticated actor emails
+    const workDetailsRes = await apiRequest(`/works/${work.id}`, {
+      session: superSession,
+    });
+    assert.equal(workDetailsRes.status, 200);
+    const workDetails = workDetailsRes.json?.data as {
+      title: string;
+      description: string;
+      history: Array<{
+        action: string;
+        actionDescription: string;
+        performedByEmail: string;
+        created_date: string;
+      }>;
+    };
+    assert.equal(workDetails.title, "Trade Licence Renewal – Urgent");
+    const detailActions = workDetails.history.map((h) => h.action);
+    assert.ok(detailActions.includes("CREATED"));
+    assert.ok(detailActions.includes("TITLE_UPDATED"));
+    assert.ok(detailActions.includes("DESCRIPTION_UPDATED"));
+    assert.ok(detailActions.includes("COMPLETED"));
+    assert.ok(detailActions.includes("STATUS_CHANGED"));
+    // Verify descending chronological order (newest at top, CREATED at bottom)
+    assert.equal(detailActions[0], "STATUS_CHANGED");
+    assert.equal(detailActions[detailActions.length - 1], "CREATED");
+    const titleUpdateEntry = workDetails.history.find(
+      (h) => h.action === "TITLE_UPDATED"
+    );
+    assert.equal(titleUpdateEntry?.performedByEmail, superEmail);
+    assert.equal(titleUpdateEntry?.actionDescription, "Updated work title.");
+    const descUpdateEntry = workDetails.history.find(
+      (h) => h.action === "DESCRIPTION_UPDATED"
+    );
+    assert.ok(descUpdateEntry?.performedByEmail.includes("qa-normal-admin"));
+    assert.equal(
+      descUpdateEntry?.actionDescription,
+      "Updated work description."
+    );
+
     const historyRes = await apiRequest(`/works/${work.id}/history`, {
       session: superSession,
     });
@@ -562,7 +651,8 @@ describe("Timeline Businessmen Services – Backend Integration Tests", () => {
       session: superSession,
       body: {
         companyId,
-        description: "Incomplete Today Work",
+        title: "Incomplete Today Work",
+        description: "Incomplete Today Work Details",
         todoDate: addDaysIso(0),
       },
     });
@@ -581,6 +671,78 @@ describe("Timeline Businessmen Services – Backend Integration Tests", () => {
     assert.ok(todayItems.length >= 2);
     assert.equal(todayItems[0].completionStatus, "pending");
     assert.equal(todayItems[todayItems.length - 1].completionStatus, "complete");
+
+    // Verify /works/sections splits Today, Upcoming (ASC), and Previous (DESC) with exact exclusivity
+    const [future3, future1, past1, past3] = await Promise.all([
+      apiRequest("/works", {
+        method: "POST",
+        session: superSession,
+        body: {
+          companyId,
+          title: "QA Future +3",
+          description: "QA Future +3 Details",
+          todoDate: addDaysIso(3),
+        },
+      }),
+      apiRequest("/works", {
+        method: "POST",
+        session: superSession,
+        body: {
+          companyId,
+          title: "QA Future +1",
+          description: "QA Future +1 Details",
+          todoDate: addDaysIso(1),
+        },
+      }),
+      apiRequest("/works", {
+        method: "POST",
+        session: superSession,
+        body: {
+          companyId,
+          title: "QA Past -1",
+          description: "QA Past -1 Details",
+          todoDate: addDaysIso(-1),
+        },
+      }),
+      apiRequest("/works", {
+        method: "POST",
+        session: superSession,
+        body: {
+          companyId,
+          title: "QA Past -3",
+          description: "QA Past -3 Details",
+          todoDate: addDaysIso(-3),
+        },
+      }),
+    ]);
+    assert.equal(future3.status, 201);
+    assert.equal(future1.status, 201);
+    assert.equal(past1.status, 201);
+    assert.equal(past3.status, 201);
+
+    const sectionsRes = await apiRequest(
+      `/works/sections?companyId=${companyId}`,
+      { session: superSession }
+    );
+    assert.equal(sectionsRes.status, 200);
+    const sectionsData = sectionsRes.json?.data as {
+      referenceDate: string;
+      today: { items: Array<{ todoDate: string }>; total: number };
+      upcoming: { items: Array<{ todoDate: string }>; total: number };
+      previous: { items: Array<{ todoDate: string }>; total: number };
+    };
+    assert.equal(sectionsData.referenceDate, addDaysIso(0));
+    assert.ok(sectionsData.today.items.every((w) => w.todoDate === addDaysIso(0)));
+    assert.equal(sectionsData.upcoming.total, 2);
+    assert.deepEqual(
+      sectionsData.upcoming.items.map((w) => w.todoDate),
+      [addDaysIso(1), addDaysIso(3)]
+    );
+    assert.equal(sectionsData.previous.total, 3);
+    assert.deepEqual(
+      sectionsData.previous.items.map((w) => w.todoDate),
+      [addDaysIso(-1), addDaysIso(-3), "2026-12-20"]
+    );
 
     // Valid PNG magic bytes pass
     const validPng = {

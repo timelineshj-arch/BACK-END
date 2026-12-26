@@ -8,6 +8,7 @@ import {
 import {
   createWorkSchema,
   listWorksQuerySchema,
+  listWorksSectionsQuerySchema,
   migrateLocalWorksSchema,
   updateWorkSchema,
   updateWorkStatusSchema,
@@ -20,6 +21,7 @@ import {
   getWorkController,
   getWorkHistoryController,
   listWorksController,
+  listWorksSectionsController,
   migrateLocalWorksController,
   updateWorkController,
   updateWorkStatusController,
@@ -34,6 +36,13 @@ router.get(
   requirePermission("works.view"),
   validateQuery(listWorksQuerySchema),
   listWorksController
+);
+
+router.get(
+  "/sections",
+  requirePermission("works.view"),
+  validateQuery(listWorksSectionsQuerySchema),
+  listWorksSectionsController
 );
 
 router.post(

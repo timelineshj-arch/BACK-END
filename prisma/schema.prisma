@@ -53,6 +53,10 @@ enum WorkStatus {
 enum WorkHistoryAction {
   CREATED
   UPDATED
+  TITLE_UPDATED
+  DESCRIPTION_UPDATED
+  COMPANY_CHANGED
+  DATE_CHANGED
   COMPLETED
   STATUS_CHANGED
   DELETED
@@ -287,6 +291,7 @@ model Work {
   id               String           @id @default(uuid()) @db.Uuid
   legacyClientId   String?          @unique @map("legacy_client_id")
   companyId        String           @map("company_id") @db.Uuid
+  title            String?
   description      String
   todoDate         DateTime         @map("todo_date") @db.Date
   completionStatus CompletionStatus @default(pending) @map("completion_status")
@@ -317,6 +322,7 @@ model WorkHistory {
   id                 String            @id @default(uuid()) @db.Uuid
   workId             String            @map("work_id") @db.Uuid
   action             WorkHistoryAction
+  actionDescription  String?           @map("action_description")
   oldValues          Json?             @map("old_values")
   newValues          Json?             @map("new_values")
   performedByAdminId String?           @map("performed_by_admin_id") @db.Uuid
