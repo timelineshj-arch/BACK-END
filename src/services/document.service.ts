@@ -75,6 +75,7 @@ export async function uploadDocument(
     entityType: DocumentEntityType;
     companyId?: string;
     employeeId?: string;
+    companyOwnerId?: string;
     category: DocumentCategory;
     issueDate?: string;
     expiryDate?: string;
@@ -103,12 +104,15 @@ export async function uploadDocument(
   }
 
   const validatedFile = validateUploadedFile(file);
-  const skipDates = CATEGORIES_WITHOUT_DATES.has(body.category);
+  const skipDates =
+    body.entityType === "COMPANY_OWNER" ||
+    CATEGORIES_WITHOUT_DATES.has(body.category);
   const issueDate = skipDates ? null : parseOptionalDateOnly(body.issueDate);
   const expiryDate = skipDates ? null : parseOptionalDateOnly(body.expiryDate);
 
   let resolvedCompanyId: string | null = null;
   let resolvedEmployeeId: string | null = null;
+  let resolvedCompanyOwnerId: string | null = null;
 
   if (body.entityType === "COMPANY") {
     const company = await prisma.company.findFirst({
@@ -119,6 +123,19 @@ export async function uploadDocument(
       throw new NotFoundError("Company not found");
     }
     resolvedCompanyId = company.id;
+  } else if (body.entityType === "COMPANY_OWNER") {
+    const owner = await prisma.companyOwner.findFirst({
+      where: {
+        id: body.companyOwnerId,
+        isDeleted: false,
+        company: { isDeleted: false },
+      },
+      select: { id: true, companyId: true },
+    });
+    if (!owner) {
+      throw new NotFoundError("Company owner not found");
+    }
+    resolvedCompanyOwnerId = owner.id;
   } else {
     const employee = await prisma.employee.findFirst({
       where: {
@@ -138,20 +155,26 @@ export async function uploadDocument(
   const existingToReplace =
     body.replaceExisting && body.category !== "OTHER"
       ? await prisma.document.findFirst({
-          where: {
-            entityType: body.entityType,
-            ...(body.entityType === "COMPANY"
-              ? { companyId: resolvedCompanyId }
+        where: {
+          entityType: body.entityType,
+          ...(body.entityType === "COMPANY"
+            ? { companyId: resolvedCompanyId }
+            : body.entityType === "COMPANY_OWNER"
+              ? { companyOwnerId: resolvedCompanyOwnerId }
               : { employeeId: resolvedEmployeeId }),
-            category: body.category,
-            isDeleted: false,
-          },
-          orderBy: { createdDate: "desc" },
-        })
+          category: body.category,
+          isDeleted: false,
+        },
+        orderBy: { createdDate: "desc" },
+      })
       : null;
 
   const folderTargetId =
-    body.entityType === "COMPANY" ? resolvedCompanyId! : resolvedEmployeeId!;
+    body.entityType === "COMPANY"
+      ? resolvedCompanyId!
+      : body.entityType === "COMPANY_OWNER"
+        ? resolvedCompanyOwnerId!
+        : resolvedEmployeeId!;
   const folder = `timeline-work-track/${body.entityType.toLowerCase()}/${folderTargetId}`;
 
   const uploaded = await uploadBufferToCloudinary({
@@ -183,6 +206,10 @@ export async function uploadDocument(
             body.entityType === "COMPANY" ? resolvedCompanyId : null,
           employeeId:
             body.entityType === "EMPLOYEE" ? resolvedEmployeeId : null,
+          companyOwnerId:
+            body.entityType === "COMPANY_OWNER"
+              ? resolvedCompanyOwnerId
+              : null,
           category: body.category,
           cloudinaryPublicId: uploaded.publicId,
           resourceType: uploaded.resourceType,
@@ -217,14 +244,15 @@ export async function uploadDocument(
           entityId: doc.id,
           oldValues: existingToReplace
             ? {
-                previousDocumentId: existingToReplace.id,
-                originalFilename: existingToReplace.originalFilename,
-              }
+              previousDocumentId: existingToReplace.id,
+              originalFilename: existingToReplace.originalFilename,
+            }
             : null,
           newValues: {
             entityType: doc.entityType,
             companyId: doc.companyId,
             employeeId: doc.employeeId,
+            companyOwnerId: doc.companyOwnerId,
             category: doc.category,
             originalFilename: doc.originalFilename,
             fileSize: doc.fileSize,
@@ -248,17 +276,19 @@ export async function uploadDocument(
       existingToReplace.cloudinaryPublicId,
       existingToReplace.resourceType
     );
-    await markObsoleteNotificationsForTarget({
-      entityType: body.entityType,
-      companyId: resolvedCompanyId,
-      employeeId: resolvedEmployeeId,
-      documentCategory: body.category,
-      currentExpiryDate: expiryDate,
-      actorEmail: actor.email,
-    });
+    if (body.entityType !== "COMPANY_OWNER") {
+      await markObsoleteNotificationsForTarget({
+        entityType: body.entityType,
+        companyId: resolvedCompanyId,
+        employeeId: resolvedEmployeeId,
+        documentCategory: body.category,
+        currentExpiryDate: expiryDate,
+        actorEmail: actor.email,
+      });
+    }
   }
 
-  if (expiryDate) {
+  if (expiryDate && body.entityType !== "COMPANY_OWNER") {
     scheduleBackgroundExpirySync(
       actor.email,
       body.entityType === "EMPLOYEE" && resolvedEmployeeId
@@ -280,7 +310,10 @@ export async function updateDocumentMetadataById(
 ) {
   const existing = await getActiveDocumentOrThrow(documentId);
 
-  if (CATEGORIES_WITHOUT_DATES.has(existing.category)) {
+  if (
+    existing.entityType === "COMPANY_OWNER" ||
+    CATEGORIES_WITHOUT_DATES.has(existing.category)
+  ) {
     return serializeDocument(existing);
   }
 
@@ -313,21 +346,21 @@ export async function updateDocumentMetadataById(
       },
     });
 
-      if (
-        existing.entityType === "COMPANY" &&
-        existing.companyId &&
-        (body.expiryDate !== undefined || body.issueDate !== undefined)
-      ) {
-        await syncCompanyCategoryDate(
-          tx,
-          existing.companyId,
-          existing.category,
-          nextExpiryDate,
-          actor.email,
-          true,
-          body.issueDate !== undefined ? nextIssueDate : undefined
-        );
-      }
+    if (
+      existing.entityType === "COMPANY" &&
+      existing.companyId &&
+      (body.expiryDate !== undefined || body.issueDate !== undefined)
+    ) {
+      await syncCompanyCategoryDate(
+        tx,
+        existing.companyId,
+        existing.category,
+        nextExpiryDate,
+        actor.email,
+        true,
+        body.issueDate !== undefined ? nextIssueDate : undefined
+      );
+    }
 
     await recordAuditLog(
       {
@@ -404,7 +437,9 @@ export async function replaceDocumentById(
   }
 
   const validatedFile = validateUploadedFile(file);
-  const skipDates = CATEGORIES_WITHOUT_DATES.has(existing.category);
+  const skipDates =
+    existing.entityType === "COMPANY_OWNER" ||
+    CATEGORIES_WITHOUT_DATES.has(existing.category);
   const issueDate = skipDates
     ? null
     : body.issueDate !== undefined
@@ -419,7 +454,9 @@ export async function replaceDocumentById(
   const targetId =
     existing.entityType === "COMPANY"
       ? existing.companyId!
-      : existing.employeeId!;
+      : existing.entityType === "COMPANY_OWNER"
+        ? existing.companyOwnerId!
+        : existing.employeeId!;
   const folder = `timeline-work-track/${existing.entityType.toLowerCase()}/${targetId}`;
 
   const uploaded = await uploadBufferToCloudinary({
@@ -483,24 +520,26 @@ export async function replaceDocumentById(
     existing.resourceType
   );
 
-  await markObsoleteNotificationsForTarget({
-    entityType: existing.entityType,
-    companyId: existing.companyId,
-    employeeId: existing.employeeId,
-    documentCategory: existing.category,
-    currentExpiryDate: expiryDate,
-    actorEmail: actor.email,
-  });
+  if (existing.entityType !== "COMPANY_OWNER") {
+    await markObsoleteNotificationsForTarget({
+      entityType: existing.entityType,
+      companyId: existing.companyId,
+      employeeId: existing.employeeId,
+      documentCategory: existing.category,
+      currentExpiryDate: expiryDate,
+      actorEmail: actor.email,
+    });
 
-  if (expiryDate) {
-    scheduleBackgroundExpirySync(
-      actor.email,
-      existing.entityType === "EMPLOYEE" && existing.employeeId
-        ? { employeeId: existing.employeeId }
-        : existing.companyId
-          ? { companyId: existing.companyId }
-          : undefined
-    );
+    if (expiryDate) {
+      scheduleBackgroundExpirySync(
+        actor.email,
+        existing.entityType === "EMPLOYEE" && existing.employeeId
+          ? { employeeId: existing.employeeId }
+          : existing.companyId
+            ? { companyId: existing.companyId }
+            : undefined
+      );
+    }
   }
 
   return serializeDocument(updatedDoc);
@@ -512,6 +551,13 @@ export async function getActiveDocumentOrThrow(documentId: string) {
     include: {
       company: { select: { id: true, isDeleted: true } },
       employee: {
+        select: {
+          id: true,
+          isDeleted: true,
+          company: { select: { isDeleted: true } },
+        },
+      },
+      companyOwner: {
         select: {
           id: true,
           isDeleted: true,
@@ -534,6 +580,13 @@ export async function getActiveDocumentOrThrow(documentId: string) {
     (doc.employee?.isDeleted || doc.employee?.company.isDeleted)
   ) {
     throw new NotFoundError("Associated employee is archived");
+  }
+
+  if (
+    doc.entityType === "COMPANY_OWNER" &&
+    (doc.companyOwner?.isDeleted || doc.companyOwner?.company.isDeleted)
+  ) {
+    throw new NotFoundError("Associated owner or company is archived");
   }
 
   return doc;
@@ -604,12 +657,14 @@ export async function deleteDocumentById(
   });
 
   await deleteFromCloudinary(doc.cloudinaryPublicId, doc.resourceType);
-  await markObsoleteNotificationsForTarget({
-    entityType: doc.entityType,
-    companyId: doc.companyId,
-    employeeId: doc.employeeId,
-    documentCategory: doc.category,
-    currentExpiryDate: null,
-    actorEmail: actor.email,
-  });
+  if (doc.entityType !== "COMPANY_OWNER") {
+    await markObsoleteNotificationsForTarget({
+      entityType: doc.entityType,
+      companyId: doc.companyId,
+      employeeId: doc.employeeId,
+      documentCategory: doc.category,
+      currentExpiryDate: null,
+      actorEmail: actor.email,
+    });
+  }
 }

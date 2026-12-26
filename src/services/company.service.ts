@@ -399,6 +399,8 @@ export async function getCompanyDetails(companyId: string) {
       phone: string;
       email: string;
       emiratesId: string;
+      emiratesIdCopy: ReturnType<typeof serializeDocument> | null;
+      passportCopy: ReturnType<typeof serializeDocument> | null;
       created_date: string;
       updated_date: string;
       created_by: string;
@@ -488,6 +490,60 @@ export async function getCompanyDetails(companyId: string) {
             'phone', COALESCE(o.phone, ''),
             'email', COALESCE(o.email, ''),
             'emiratesId', COALESCE(o.emirates_id, ''),
+            'emiratesIdCopy', (
+              SELECT json_build_object(
+                'id', od.id,
+                'entityType', od.entity_type::text,
+                'companyId', od.company_id,
+                'employeeId', od.employee_id,
+                'companyOwnerId', od.company_owner_id,
+                'category', od.category::text,
+                'resourceType', od.resource_type::text,
+                'originalFilename', od.original_filename,
+                'mimeType', od.mime_type,
+                'fileSize', od.file_size,
+                'issueDate', to_char(od.issue_date, 'YYYY-MM-DD'),
+                'expiryDate', to_char(od.expiry_date, 'YYYY-MM-DD'),
+                'created_date', to_char(od.created_date, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                'updated_date', to_char(od.updated_date, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                'created_by', od.created_by,
+                'latest_updated_by', od.latest_updated_by
+              )
+              FROM documents od
+              WHERE od.company_owner_id = o.id
+                AND od.entity_type = 'COMPANY_OWNER'
+                AND od.category = 'EMIRATES_ID_COPY'
+                AND od.is_deleted = false
+              ORDER BY od.created_date DESC
+              LIMIT 1
+            ),
+            'passportCopy', (
+              SELECT json_build_object(
+                'id', od.id,
+                'entityType', od.entity_type::text,
+                'companyId', od.company_id,
+                'employeeId', od.employee_id,
+                'companyOwnerId', od.company_owner_id,
+                'category', od.category::text,
+                'resourceType', od.resource_type::text,
+                'originalFilename', od.original_filename,
+                'mimeType', od.mime_type,
+                'fileSize', od.file_size,
+                'issueDate', to_char(od.issue_date, 'YYYY-MM-DD'),
+                'expiryDate', to_char(od.expiry_date, 'YYYY-MM-DD'),
+                'created_date', to_char(od.created_date, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                'updated_date', to_char(od.updated_date, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                'created_by', od.created_by,
+                'latest_updated_by', od.latest_updated_by
+              )
+              FROM documents od
+              WHERE od.company_owner_id = o.id
+                AND od.entity_type = 'COMPANY_OWNER'
+                AND od.category = 'PASSPORT_COPY'
+                AND od.is_deleted = false
+              ORDER BY od.created_date DESC
+              LIMIT 1
+            ),
             'created_date', to_char(o.created_date, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
             'updated_date', to_char(o.updated_date, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
             'created_by', o.created_by,
@@ -747,6 +803,12 @@ export async function createCompany(
             }
           : undefined,
       },
+      include: {
+        owners: {
+          where: { isDeleted: false },
+          orderBy: { createdDate: "asc" },
+        },
+      },
     });
 
     await recordAuditLog(
@@ -771,7 +833,10 @@ export async function createCompany(
 
   scheduleBackgroundExpirySync(actor.email, { companyId: company.id });
 
-  return serializeCompany(company);
+  return {
+    ...serializeCompany(company),
+    owners: company.owners.map((owner) => serializeCompanyOwner(owner)),
+  };
 }
 
 export async function updateCompany(
@@ -1023,6 +1088,12 @@ export async function listCompanyOwners(companyId: string) {
 
   const owners = await prisma.companyOwner.findMany({
     where: { companyId, isDeleted: false },
+    include: {
+      documents: {
+        where: { isDeleted: false, entityType: "COMPANY_OWNER" },
+        orderBy: { createdDate: "desc" },
+      },
+    },
     orderBy: { createdDate: "asc" },
   });
   return owners.map(serializeCompanyOwner);
@@ -1092,6 +1163,12 @@ export async function updateCompanyOwner(
         email: data.email?.trim() || null,
         emiratesId: data.emiratesId?.trim() || null,
         latestUpdatedBy: actor.email,
+      },
+      include: {
+        documents: {
+          where: { isDeleted: false, entityType: "COMPANY_OWNER" },
+          orderBy: { createdDate: "desc" },
+        },
       },
     });
 

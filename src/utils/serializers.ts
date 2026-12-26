@@ -41,6 +41,7 @@ export function serializeDocument(doc: DbDocument) {
     entityType: doc.entityType,
     companyId: doc.companyId,
     employeeId: doc.employeeId,
+    companyOwnerId: doc.companyOwnerId ?? null,
     category: doc.category,
     resourceType: doc.resourceType,
     originalFilename: doc.originalFilename,
@@ -55,7 +56,16 @@ export function serializeDocument(doc: DbDocument) {
   };
 }
 
-export function serializeCompanyOwner(owner: CompanyOwner) {
+export function serializeCompanyOwner(
+  owner: CompanyOwner & { documents?: DbDocument[] }
+) {
+  const docs = owner.documents ?? [];
+  const emiratesIdCopyDoc =
+    docs.find((d) => d.category === "EMIRATES_ID_COPY" && !d.isDeleted) ??
+    null;
+  const passportCopyDoc =
+    docs.find((d) => d.category === "PASSPORT_COPY" && !d.isDeleted) ?? null;
+
   return {
     id: owner.id,
     companyId: owner.companyId,
@@ -63,6 +73,10 @@ export function serializeCompanyOwner(owner: CompanyOwner) {
     phone: owner.phone ?? "",
     email: owner.email ?? "",
     emiratesId: owner.emiratesId ?? "",
+    emiratesIdCopy: emiratesIdCopyDoc
+      ? serializeDocument(emiratesIdCopyDoc)
+      : null,
+    passportCopy: passportCopyDoc ? serializeDocument(passportCopyDoc) : null,
     created_date: owner.createdDate.toISOString(),
     updated_date: owner.updatedDate.toISOString(),
     created_by: owner.createdBy,

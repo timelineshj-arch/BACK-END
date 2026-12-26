@@ -17,6 +17,7 @@ export const uploadDocumentBodySchema = z
     entityType: z.nativeEnum(DocumentEntityType),
     companyId: z.string().uuid("Invalid company ID").optional(),
     employeeId: z.string().uuid("Invalid employee ID").optional(),
+    companyOwnerId: z.string().uuid("Invalid owner ID").optional(),
     category: z.nativeEnum(DocumentCategory),
     issueDate: isoDateOptional,
     expiryDate: isoDateOptional,
@@ -39,6 +40,26 @@ export const uploadDocumentBodySchema = z
         message: "employeeId is required for EMPLOYEE documents",
         path: ["employeeId"],
       });
+    }
+    if (data.entityType === "COMPANY_OWNER") {
+      if (!data.companyOwnerId) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "companyOwnerId is required for COMPANY_OWNER documents",
+          path: ["companyOwnerId"],
+        });
+      }
+      if (
+        data.category !== "EMIRATES_ID_COPY" &&
+        data.category !== "PASSPORT_COPY"
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message:
+            "Company owners only support Emirates ID Copy and Passport Copy documents",
+          path: ["category"],
+        });
+      }
     }
   });
 

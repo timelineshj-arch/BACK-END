@@ -15,6 +15,7 @@ enum AdminRole {
 enum DocumentEntityType {
   COMPANY
   EMPLOYEE
+  COMPANY_OWNER
 }
 
 enum DocumentCategory {
@@ -196,6 +197,7 @@ model CompanyOwner {
   latestUpdatedBy String   @map("latest_updated_by")
 
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  documents Document[]
 
   @@index([companyId])
   @@index([isDeleted])
@@ -254,6 +256,7 @@ model Document {
   entityType         DocumentEntityType     @map("entity_type")
   companyId          String?                @map("company_id") @db.Uuid
   employeeId         String?                @map("employee_id") @db.Uuid
+  companyOwnerId     String?                @map("company_owner_id") @db.Uuid
   category           DocumentCategory
   cloudinaryPublicId String                 @map("cloudinary_public_id")
   resourceType       CloudinaryResourceType @map("resource_type")
@@ -273,14 +276,17 @@ model Document {
 
   company       Company?       @relation(fields: [companyId], references: [id], onDelete: Cascade)
   employee      Employee?      @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  companyOwner  CompanyOwner?  @relation(fields: [companyOwnerId], references: [id], onDelete: Cascade)
   notifications Notification[]
 
   @@index([entityType])
   @@index([companyId])
   @@index([employeeId])
+  @@index([companyOwnerId])
   @@index([category])
   @@index([companyId, category])
   @@index([employeeId, category])
+  @@index([companyOwnerId, category])
   @@index([isDeleted, entityType, expiryDate])
   @@index([expiryDate])
   @@index([isDeleted])

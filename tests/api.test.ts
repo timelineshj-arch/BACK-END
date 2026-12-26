@@ -5,6 +5,7 @@ import { prisma } from "../src/config/prisma";
 import { createApp } from "../src/app";
 import { seedInitialSuperAdmin } from "../src/services/seed.service";
 import { validateUploadedFile } from "../src/utils/fileValidation";
+import { uploadDocumentBodySchema } from "../src/validators/document.validator";
 import { executeExpiryReminderJob } from "../src/jobs/expiryReminder.job";
 import {
   addDaysToDateOnly,
@@ -384,6 +385,142 @@ describe("Timeline Businessmen Services – Backend Integration Tests", () => {
       (revealRes.json?.data as { password: string }).password,
       "SuperSecretPortalPassword!1"
     );
+
+    const validOwnerDoc = uploadDocumentBodySchema.safeParse({
+      entityType: "COMPANY_OWNER",
+      companyOwnerId: details.owners[0].id,
+      category: "EMIRATES_ID_COPY",
+      replaceExisting: "true",
+    });
+    assert.equal(validOwnerDoc.success, true);
+
+    const validOwnerPassport = uploadDocumentBodySchema.safeParse({
+      entityType: "COMPANY_OWNER",
+      companyOwnerId: details.owners[0].id,
+      category: "PASSPORT_COPY",
+    });
+    assert.equal(validOwnerPassport.success, true);
+
+    const missingOwnerId = uploadDocumentBodySchema.safeParse({
+      entityType: "COMPANY_OWNER",
+      category: "EMIRATES_ID_COPY",
+    });
+    assert.equal(missingOwnerId.success, false);
+
+    const wrongOwnerCat = uploadDocumentBodySchema.safeParse({
+      entityType: "COMPANY_OWNER",
+      companyOwnerId: details.owners[0].id,
+      category: "TRADE_LICENCE",
+    });
+    assert.equal(wrongOwnerCat.success, false);
+
+    // Owner document isolation: each owner holds independent Emirates ID Copy & Passport Copy with no dates
+    const owner2Res = await apiRequest(`/companies/${company.id}/owners`, {
+      method: "POST",
+      session: superSession,
+      body: {
+        name: "Second QA Owner",
+        phone: "+971509998877",
+        email: "owner2@test.com",
+        emiratesId: "784-1992-2222222-2",
+      },
+    });
+    assert.equal(owner2Res.status, 201);
+    const owner2 = owner2Res.json?.data as {
+      id: string;
+      emiratesIdCopy: null;
+      passportCopy: null;
+    };
+    assert.equal(owner2.emiratesIdCopy, null);
+    assert.equal(owner2.passportCopy, null);
+
+    const owner1Id = details.owners[0].id;
+    await prisma.document.createMany({
+      data: [
+        {
+          entityType: "COMPANY_OWNER",
+          companyOwnerId: owner1Id,
+          category: "EMIRATES_ID_COPY",
+          cloudinaryPublicId: `qa-test/owner1-eid-${Date.now()}`,
+          secureUrl: "https://example.com/owner1-eid.pdf",
+          resourceType: "RAW",
+          originalFilename: "owner1-emirates-id.pdf",
+          mimeType: "application/pdf",
+          fileSize: 1024,
+          issueDate: null,
+          expiryDate: null,
+          createdBy: superEmail,
+          latestUpdatedBy: superEmail,
+        },
+        {
+          entityType: "COMPANY_OWNER",
+          companyOwnerId: owner2.id,
+          category: "PASSPORT_COPY",
+          cloudinaryPublicId: `qa-test/owner2-passport-${Date.now()}`,
+          secureUrl: "https://example.com/owner2-passport.png",
+          resourceType: "IMAGE",
+          originalFilename: "owner2-passport.png",
+          mimeType: "image/png",
+          fileSize: 2048,
+          issueDate: null,
+          expiryDate: null,
+          createdBy: superEmail,
+          latestUpdatedBy: superEmail,
+        },
+      ],
+    });
+
+    // Editing owner details without new files preserves owner's existing documents
+    const owner1UpdateRes = await apiRequest(
+      `/companies/${company.id}/owners/${owner1Id}`,
+      {
+        method: "PUT",
+        session: superSession,
+        body: {
+          name: "Updated QA Owner 1",
+          phone: "+971500000001",
+          email: "owner1-updated@test.com",
+          emiratesId: "784-1990-1234567-1",
+        },
+      }
+    );
+    assert.equal(owner1UpdateRes.status, 200);
+    const updatedOwner1 = owner1UpdateRes.json?.data as {
+      emiratesIdCopy: { originalFilename: string; issueDate: null; expiryDate: null } | null;
+      passportCopy: { originalFilename: string } | null;
+    };
+    assert.equal(
+      updatedOwner1.emiratesIdCopy?.originalFilename,
+      "owner1-emirates-id.pdf"
+    );
+    assert.equal(updatedOwner1.emiratesIdCopy?.issueDate, null);
+    assert.equal(updatedOwner1.emiratesIdCopy?.expiryDate, null);
+    assert.equal(updatedOwner1.passportCopy, null);
+
+    // Company details returns independent documents per owner and leaves company documents untouched
+    const refreshedDetailsRes = await apiRequest(`/companies/${company.id}`, {
+      session: superSession,
+    });
+    assert.equal(refreshedDetailsRes.status, 200);
+    const refreshedOwners = (
+      refreshedDetailsRes.json?.data as {
+        owners: Array<{
+          id: string;
+          emiratesIdCopy: { originalFilename: string } | null;
+          passportCopy: { originalFilename: string } | null;
+        }>;
+      }
+    ).owners;
+    const o1 = refreshedOwners.find((o) => o.id === owner1Id);
+    const o2 = refreshedOwners.find((o) => o.id === owner2.id);
+    assert.equal(o1?.emiratesIdCopy?.originalFilename, "owner1-emirates-id.pdf");
+    assert.equal(o1?.passportCopy, null);
+    assert.equal(o2?.emiratesIdCopy, null);
+    assert.equal(o2?.passportCopy?.originalFilename, "owner2-passport.png");
+
+    await prisma.document.deleteMany({
+      where: { companyOwnerId: { in: [owner1Id, owner2.id] } },
+    });
 
     assert.equal(details.summary.totalEmployees, 1);
     assert.ok(details.summary.activeAlerts >= 3);
