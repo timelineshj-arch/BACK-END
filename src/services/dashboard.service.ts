@@ -36,13 +36,13 @@ export async function getDashboardSummary(admin: AuthenticatedAdmin) {
     SELECT
       (SELECT COUNT(*)::int FROM companies WHERE is_deleted = false) AS total_companies,
       (SELECT COUNT(*)::int FROM employees e INNER JOIN companies c ON c.id = e.company_id WHERE e.is_deleted = false AND c.is_deleted = false) AS total_employees,
-      (SELECT COUNT(*)::int FROM works w INNER JOIN companies c ON c.id = w.company_id WHERE w.is_deleted = false AND c.is_deleted = false) AS total_works,
-      (SELECT COUNT(*)::int FROM works w INNER JOIN companies c ON c.id = w.company_id WHERE w.is_deleted = false AND c.is_deleted = false AND w.completion_status = 'pending') AS pending_works,
-      (SELECT COUNT(*)::int FROM works w INNER JOIN companies c ON c.id = w.company_id WHERE w.is_deleted = false AND c.is_deleted = false AND w.completion_status = 'complete') AS completed_works,
-      (SELECT COUNT(*)::int FROM works w INNER JOIN companies c ON c.id = w.company_id WHERE w.is_deleted = false AND c.is_deleted = false AND w.status = 'under_process') AS under_process_works,
-      (SELECT COUNT(*)::int FROM works w INNER JOIN companies c ON c.id = w.company_id WHERE w.is_deleted = false AND c.is_deleted = false AND w.status = 'approved') AS approved_works,
-      (SELECT COUNT(*)::int FROM works w INNER JOIN companies c ON c.id = w.company_id WHERE w.is_deleted = false AND c.is_deleted = false AND w.status = 'rejected') AS rejected_works,
-      (SELECT COUNT(*)::int FROM works w INNER JOIN companies c ON c.id = w.company_id WHERE w.is_deleted = false AND c.is_deleted = false AND w.status = 'returned_to_modify') AS returned_to_modify_works,
+      (SELECT COUNT(*)::int FROM works w LEFT JOIN companies c ON c.id = w.company_id WHERE w.is_deleted = false AND (w.company_id IS NULL OR c.is_deleted = false)) AS total_works,
+      (SELECT COUNT(*)::int FROM works w LEFT JOIN companies c ON c.id = w.company_id WHERE w.is_deleted = false AND (w.company_id IS NULL OR c.is_deleted = false) AND w.completion_status = 'pending') AS pending_works,
+      (SELECT COUNT(*)::int FROM works w LEFT JOIN companies c ON c.id = w.company_id WHERE w.is_deleted = false AND (w.company_id IS NULL OR c.is_deleted = false) AND w.completion_status = 'complete') AS completed_works,
+      (SELECT COUNT(*)::int FROM works w LEFT JOIN companies c ON c.id = w.company_id WHERE w.is_deleted = false AND (w.company_id IS NULL OR c.is_deleted = false) AND w.status = 'under_process') AS under_process_works,
+      (SELECT COUNT(*)::int FROM works w LEFT JOIN companies c ON c.id = w.company_id WHERE w.is_deleted = false AND (w.company_id IS NULL OR c.is_deleted = false) AND w.status = 'approved') AS approved_works,
+      (SELECT COUNT(*)::int FROM works w LEFT JOIN companies c ON c.id = w.company_id WHERE w.is_deleted = false AND (w.company_id IS NULL OR c.is_deleted = false) AND w.status = 'rejected') AS rejected_works,
+      (SELECT COUNT(*)::int FROM works w LEFT JOIN companies c ON c.id = w.company_id WHERE w.is_deleted = false AND (w.company_id IS NULL OR c.is_deleted = false) AND w.status = 'returned_to_modify') AS returned_to_modify_works,
       (SELECT COUNT(*)::int FROM notifications WHERE status = 'ACTIVE') AS active_alerts
   `;
 
@@ -80,7 +80,8 @@ export async function getDashboardRecentWorks(admin: AuthenticatedAdmin) {
   interface RecentWorkRow {
     id: string;
     legacy_client_id: string | null;
-    company_id: string;
+    company_id: string | null;
+    custom_company_name: string | null;
     company_name: string;
     title: string | null;
     description: string;
@@ -100,7 +101,8 @@ export async function getDashboardRecentWorks(admin: AuthenticatedAdmin) {
       w.id,
       w.legacy_client_id,
       w.company_id,
-      c.name AS company_name,
+      w.custom_company_name,
+      COALESCE(c.name, w.custom_company_name, '') AS company_name,
       w.title,
       w.description,
       w.todo_date,
@@ -113,8 +115,8 @@ export async function getDashboardRecentWorks(admin: AuthenticatedAdmin) {
       w.created_by,
       w.latest_updated_by
     FROM works w
-    INNER JOIN companies c ON c.id = w.company_id
-    WHERE w.is_deleted = false AND c.is_deleted = false
+    LEFT JOIN companies c ON c.id = w.company_id
+    WHERE w.is_deleted = false AND (w.company_id IS NULL OR c.is_deleted = false)
     ORDER BY w.created_date DESC
     LIMIT 8
   `;
@@ -124,7 +126,8 @@ export async function getDashboardRecentWorks(admin: AuthenticatedAdmin) {
     items: rows.map((w) => ({
       id: w.id,
       legacyClientId: w.legacy_client_id ?? null,
-      companyId: w.company_id,
+      companyId: w.company_id ?? null,
+      customCompanyName: w.custom_company_name ?? null,
       companyName: w.company_name,
       title: w.title ?? null,
       description: w.description,
@@ -415,7 +418,8 @@ export async function getDashboardOverview(admin: AuthenticatedAdmin) {
     recent_works: Array<{
       id: string;
       legacyClientId: string | null;
-      companyId: string;
+      companyId: string | null;
+      customCompanyName: string | null;
       companyName: string;
       title: string | null;
       description: string;
@@ -470,13 +474,13 @@ export async function getDashboardOverview(admin: AuthenticatedAdmin) {
     SELECT
       (SELECT COUNT(*)::int FROM companies WHERE is_deleted = false) AS total_companies,
       (SELECT COUNT(*)::int FROM employees e INNER JOIN companies c ON c.id = e.company_id WHERE e.is_deleted = false AND c.is_deleted = false) AS total_employees,
-      (SELECT COUNT(*)::int FROM works w INNER JOIN companies c ON c.id = w.company_id WHERE w.is_deleted = false AND c.is_deleted = false) AS total_works,
-      (SELECT COUNT(*)::int FROM works w INNER JOIN companies c ON c.id = w.company_id WHERE w.is_deleted = false AND c.is_deleted = false AND w.completion_status = 'pending') AS pending_works,
-      (SELECT COUNT(*)::int FROM works w INNER JOIN companies c ON c.id = w.company_id WHERE w.is_deleted = false AND c.is_deleted = false AND w.completion_status = 'complete') AS completed_works,
-      (SELECT COUNT(*)::int FROM works w INNER JOIN companies c ON c.id = w.company_id WHERE w.is_deleted = false AND c.is_deleted = false AND w.status = 'under_process') AS under_process_works,
-      (SELECT COUNT(*)::int FROM works w INNER JOIN companies c ON c.id = w.company_id WHERE w.is_deleted = false AND c.is_deleted = false AND w.status = 'approved') AS approved_works,
-      (SELECT COUNT(*)::int FROM works w INNER JOIN companies c ON c.id = w.company_id WHERE w.is_deleted = false AND c.is_deleted = false AND w.status = 'rejected') AS rejected_works,
-      (SELECT COUNT(*)::int FROM works w INNER JOIN companies c ON c.id = w.company_id WHERE w.is_deleted = false AND c.is_deleted = false AND w.status = 'returned_to_modify') AS returned_to_modify_works,
+      (SELECT COUNT(*)::int FROM works w LEFT JOIN companies c ON c.id = w.company_id WHERE w.is_deleted = false AND (w.company_id IS NULL OR c.is_deleted = false)) AS total_works,
+      (SELECT COUNT(*)::int FROM works w LEFT JOIN companies c ON c.id = w.company_id WHERE w.is_deleted = false AND (w.company_id IS NULL OR c.is_deleted = false) AND w.completion_status = 'pending') AS pending_works,
+      (SELECT COUNT(*)::int FROM works w LEFT JOIN companies c ON c.id = w.company_id WHERE w.is_deleted = false AND (w.company_id IS NULL OR c.is_deleted = false) AND w.completion_status = 'complete') AS completed_works,
+      (SELECT COUNT(*)::int FROM works w LEFT JOIN companies c ON c.id = w.company_id WHERE w.is_deleted = false AND (w.company_id IS NULL OR c.is_deleted = false) AND w.status = 'under_process') AS under_process_works,
+      (SELECT COUNT(*)::int FROM works w LEFT JOIN companies c ON c.id = w.company_id WHERE w.is_deleted = false AND (w.company_id IS NULL OR c.is_deleted = false) AND w.status = 'approved') AS approved_works,
+      (SELECT COUNT(*)::int FROM works w LEFT JOIN companies c ON c.id = w.company_id WHERE w.is_deleted = false AND (w.company_id IS NULL OR c.is_deleted = false) AND w.status = 'rejected') AS rejected_works,
+      (SELECT COUNT(*)::int FROM works w LEFT JOIN companies c ON c.id = w.company_id WHERE w.is_deleted = false AND (w.company_id IS NULL OR c.is_deleted = false) AND w.status = 'returned_to_modify') AS returned_to_modify_works,
       (SELECT COUNT(*)::int FROM notifications WHERE status = 'ACTIVE') AS active_alerts,
       CASE WHEN ${canViewWorks} THEN COALESCE((
         SELECT json_agg(rw) FROM (
@@ -484,7 +488,8 @@ export async function getDashboardOverview(admin: AuthenticatedAdmin) {
             w.id,
             w.legacy_client_id AS "legacyClientId",
             w.company_id AS "companyId",
-            c.name AS "companyName",
+            w.custom_company_name AS "customCompanyName",
+            COALESCE(c.name, w.custom_company_name, '') AS "companyName",
             w.title,
             w.description,
             to_char(w.todo_date, 'YYYY-MM-DD') AS "todoDate",
@@ -497,8 +502,8 @@ export async function getDashboardOverview(admin: AuthenticatedAdmin) {
             w.created_by,
             w.latest_updated_by
           FROM works w
-          INNER JOIN companies c ON c.id = w.company_id
-          WHERE w.is_deleted = false AND c.is_deleted = false
+          LEFT JOIN companies c ON c.id = w.company_id
+          WHERE w.is_deleted = false AND (w.company_id IS NULL OR c.is_deleted = false)
           ORDER BY w.created_date DESC
           LIMIT 8
         ) rw

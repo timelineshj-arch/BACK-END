@@ -102,6 +102,7 @@ describe("Timeline Businessmen Services – Backend Integration Tests", () => {
 
   const createdCompanyIds: string[] = [];
   const createdAdminIds: string[] = [];
+  const createdOtherWorkIds: string[] = [];
 
   before(async () => {
     await prisma.$connect();
@@ -120,6 +121,11 @@ describe("Timeline Businessmen Services – Backend Integration Tests", () => {
 
   after(async () => {
     // Clean up test records created during this test run
+    if (createdOtherWorkIds.length > 0) {
+      await prisma.work.deleteMany({
+        where: { id: { in: createdOtherWorkIds } },
+      });
+    }
     for (const id of createdCompanyIds) {
       await prisma.notification.deleteMany({ where: { companyId: id } });
       await prisma.work.deleteMany({ where: { companyId: id } });
@@ -688,6 +694,136 @@ describe("Timeline Businessmen Services – Backend Integration Tests", () => {
     assert.ok(detailActions.includes("STATUS_CHANGED"));
     // Verify descending chronological order (newest at top, CREATED at bottom)
     assert.equal(detailActions[0], "STATUS_CHANGED");
+
+    // "Other" company / individual work support (no registered company required)
+    const invalidOtherWork = await apiRequest("/works", {
+      method: "POST",
+      session: superSession,
+      body: {
+        companyId: null,
+        customCompanyName: "   ",
+        title: "Walk-in Request",
+        description: "Needs attestation",
+        todoDate: addDaysIso(0),
+      },
+    });
+    assert.equal(invalidOtherWork.status, 400);
+
+    const otherWorkRes = await apiRequest("/works", {
+      method: "POST",
+      session: superSession,
+      body: {
+        companyId: null,
+        customCompanyName: "QA Individual Client",
+        title: "Individual Visa Inquiry",
+        description: "Assist unregistered individual client",
+        todoDate: addDaysIso(0),
+      },
+    });
+    assert.equal(otherWorkRes.status, 201);
+    const otherWork = otherWorkRes.json?.data as {
+      id: string;
+      companyId: string | null;
+      customCompanyName: string | null;
+      companyName: string;
+    };
+    createdOtherWorkIds.push(otherWork.id);
+    assert.equal(otherWork.companyId, null);
+    assert.equal(otherWork.customCompanyName, "QA Individual Client");
+    assert.equal(otherWork.companyName, "QA Individual Client");
+
+    // Search finds "Other" work by customCompanyName in sections & list
+    const otherSectionsRes = await apiRequest(
+      `/works/sections?search=${encodeURIComponent("QA Individual Client")}`,
+      { session: superSession }
+    );
+    assert.equal(otherSectionsRes.status, 200);
+    const otherTodayItems = (
+      otherSectionsRes.json?.data as {
+        today: { items: Array<{ id: string; companyName: string }> };
+      }
+    ).today.items;
+    assert.ok(otherTodayItems.some((item) => item.id === otherWork.id));
+
+    // Update "Other" work custom name -> switch to registered company -> back to Other
+    const editOtherRes = await apiRequest(`/works/${otherWork.id}`, {
+      method: "PUT",
+      session: superSession,
+      body: {
+        companyId: null,
+        customCompanyName: "QA Unregistered Enterprise",
+        title: "Individual Visa Inquiry",
+        description: "Assist unregistered individual client",
+        todoDate: addDaysIso(0),
+      },
+    });
+    assert.equal(editOtherRes.status, 200);
+    const editedOther = editOtherRes.json?.data as {
+      companyId: string | null;
+      customCompanyName: string | null;
+      companyName: string;
+    };
+    assert.equal(editedOther.companyId, null);
+    assert.equal(editedOther.companyName, "QA Unregistered Enterprise");
+
+    const switchToRegisteredRes = await apiRequest(`/works/${otherWork.id}`, {
+      method: "PUT",
+      session: superSession,
+      body: {
+        companyId,
+        customCompanyName: null,
+        title: "Individual Visa Inquiry",
+        description: "Assist unregistered individual client",
+        todoDate: addDaysIso(0),
+      },
+    });
+    assert.equal(switchToRegisteredRes.status, 200);
+    const switchedToReg = switchToRegisteredRes.json?.data as {
+      companyId: string | null;
+      customCompanyName: string | null;
+    };
+    assert.equal(switchedToReg.companyId, companyId);
+    assert.equal(switchedToReg.customCompanyName, null);
+
+    const switchBackToOtherRes = await apiRequest(`/works/${otherWork.id}`, {
+      method: "PUT",
+      session: superSession,
+      body: {
+        companyId: null,
+        customCompanyName: "QA Switched Back Individual",
+        title: "Individual Visa Inquiry",
+        description: "Assist unregistered individual client",
+        todoDate: addDaysIso(0),
+      },
+    });
+    assert.equal(switchBackToOtherRes.status, 200);
+
+    // Completing & updating status of an "Other" work works without a registered company
+    const otherCompleteRes = await apiRequest(`/works/${otherWork.id}/complete`, {
+      method: "POST",
+      session: superSession,
+    });
+    assert.equal(otherCompleteRes.status, 200);
+    const otherApproveRes = await apiRequest(`/works/${otherWork.id}/status`, {
+      method: "PATCH",
+      session: superSession,
+      body: { status: "approved" },
+    });
+    assert.equal(otherApproveRes.status, 200);
+
+    const otherDetailsRes = await apiRequest(`/works/${otherWork.id}`, {
+      session: superSession,
+    });
+    assert.equal(otherDetailsRes.status, 200);
+    const otherDetails = otherDetailsRes.json?.data as {
+      companyId: string | null;
+      customCompanyName: string | null;
+      companyName: string;
+      status: string;
+    };
+    assert.equal(otherDetails.companyId, null);
+    assert.equal(otherDetails.companyName, "QA Switched Back Individual");
+    assert.equal(otherDetails.status, "approved");
     assert.equal(detailActions[detailActions.length - 1], "CREATED");
     const titleUpdateEntry = workDetails.history.find(
       (h) => h.action === "TITLE_UPDATED"

@@ -294,10 +294,11 @@ model Document {
 }
 
 model Work {
-  id               String           @id @default(uuid()) @db.Uuid
-  legacyClientId   String?          @unique @map("legacy_client_id")
-  companyId        String           @map("company_id") @db.Uuid
-  title            String?
+  id                String           @id @default(uuid()) @db.Uuid
+  legacyClientId    String?          @unique @map("legacy_client_id")
+  companyId         String?          @map("company_id") @db.Uuid
+  customCompanyName String?          @map("custom_company_name")
+  title             String?
   description      String
   todoDate         DateTime         @map("todo_date") @db.Date
   completionStatus CompletionStatus @default(pending) @map("completion_status")
@@ -312,7 +313,7 @@ model Work {
   createdBy        String           @map("created_by")
   latestUpdatedBy  String           @map("latest_updated_by")
 
-  company Company       @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  company Company?      @relation(fields: [companyId], references: [id], onDelete: Restrict)
   history WorkHistory[]
 
   @@index([companyId])

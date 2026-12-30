@@ -51,7 +51,7 @@ export async function listWorks(params: {
 }) {
   const sqlFilters: Prisma.Sql[] = [
     Prisma.sql`w.is_deleted = false`,
-    Prisma.sql`c.is_deleted = false`,
+    Prisma.sql`(w.company_id IS NULL OR c.is_deleted = false)`,
   ];
 
   const effectiveDate = params.dateFilter
@@ -83,7 +83,7 @@ export async function listWorks(params: {
   if (params.search?.trim()) {
     const qPattern = `%${params.search.trim()}%`;
     sqlFilters.push(
-      Prisma.sql`(COALESCE(w.title, '') ILIKE ${qPattern} OR w.description ILIKE ${qPattern} OR c.name ILIKE ${qPattern})`
+      Prisma.sql`(COALESCE(w.title, '') ILIKE ${qPattern} OR w.description ILIKE ${qPattern} OR COALESCE(c.name, w.custom_company_name, '') ILIKE ${qPattern})`
     );
   }
 
@@ -93,7 +93,8 @@ export async function listWorks(params: {
   interface WorkListRow {
     id: string;
     legacy_client_id: string | null;
-    company_id: string;
+    company_id: string | null;
+    custom_company_name: string | null;
     company_name: string;
     title: string | null;
     description: string;
@@ -114,7 +115,8 @@ export async function listWorks(params: {
       w.id,
       w.legacy_client_id,
       w.company_id,
-      c.name AS company_name,
+      w.custom_company_name,
+      COALESCE(c.name, w.custom_company_name, '') AS company_name,
       w.title,
       w.description,
       w.todo_date,
@@ -128,7 +130,7 @@ export async function listWorks(params: {
       w.latest_updated_by,
       COUNT(*) OVER()::int AS total_count
     FROM works w
-    INNER JOIN companies c ON c.id = w.company_id
+    LEFT JOIN companies c ON c.id = w.company_id
     WHERE ${whereSql}
     ORDER BY w.todo_date DESC, w.completion_status ASC, w.created_date DESC, w.id DESC
     LIMIT ${params.limit}
@@ -141,7 +143,8 @@ export async function listWorks(params: {
     items: rows.map((w) => ({
       id: w.id,
       legacyClientId: w.legacy_client_id ?? null,
-      companyId: w.company_id,
+      companyId: w.company_id ?? null,
+      customCompanyName: w.custom_company_name ?? null,
       companyName: w.company_name,
       title: w.title ?? null,
       description: w.description,
@@ -178,7 +181,7 @@ export async function listWorksSections(params: {
 
   const sqlFilters: Prisma.Sql[] = [
     Prisma.sql`w.is_deleted = false`,
-    Prisma.sql`c.is_deleted = false`,
+    Prisma.sql`(w.company_id IS NULL OR c.is_deleted = false)`,
   ];
 
   if (params.companyId) {
@@ -198,7 +201,7 @@ export async function listWorksSections(params: {
   if (params.search?.trim()) {
     const qPattern = `%${params.search.trim()}%`;
     sqlFilters.push(
-      Prisma.sql`(COALESCE(w.title, '') ILIKE ${qPattern} OR w.description ILIKE ${qPattern} OR c.name ILIKE ${qPattern})`
+      Prisma.sql`(COALESCE(w.title, '') ILIKE ${qPattern} OR w.description ILIKE ${qPattern} OR COALESCE(c.name, w.custom_company_name, '') ILIKE ${qPattern})`
     );
   }
 
@@ -207,7 +210,8 @@ export async function listWorksSections(params: {
   interface SerializedWorkJson {
     id: string;
     legacyClientId: string | null;
-    companyId: string;
+    companyId: string | null;
+    customCompanyName: string | null;
     companyName: string;
     title: string | null;
     description: string;
@@ -237,7 +241,8 @@ export async function listWorksSections(params: {
         w.id,
         w.legacy_client_id AS "legacyClientId",
         w.company_id AS "companyId",
-        c.name AS "companyName",
+        w.custom_company_name AS "customCompanyName",
+        COALESCE(c.name, w.custom_company_name, '') AS "companyName",
         w.title,
         w.description,
         w.todo_date AS raw_todo_date,
@@ -252,7 +257,7 @@ export async function listWorksSections(params: {
         w.created_by,
         w.latest_updated_by
       FROM works w
-      INNER JOIN companies c ON c.id = w.company_id
+      LEFT JOIN companies c ON c.id = w.company_id
       WHERE ${whereSql}
     )
     SELECT
@@ -261,7 +266,7 @@ export async function listWorksSections(params: {
       (SELECT COUNT(*)::int FROM filtered WHERE raw_todo_date < ${referenceDate}) AS previous_total,
       COALESCE((
         SELECT json_agg(t) FROM (
-          SELECT id, "legacyClientId", "companyId", "companyName", title, description, "todoDate", "completionStatus", status, "completedAt", completed_by, created_date, updated_date, created_by, latest_updated_by
+          SELECT id, "legacyClientId", "companyId", "customCompanyName", "companyName", title, description, "todoDate", "completionStatus", status, "completedAt", completed_by, created_date, updated_date, created_by, latest_updated_by
           FROM filtered
           WHERE raw_todo_date = ${referenceDate}
           ORDER BY "completionStatus" ASC, raw_created_date DESC, id DESC
@@ -270,7 +275,7 @@ export async function listWorksSections(params: {
       ), '[]'::json) AS today_items,
       COALESCE((
         SELECT json_agg(u) FROM (
-          SELECT id, "legacyClientId", "companyId", "companyName", title, description, "todoDate", "completionStatus", status, "completedAt", completed_by, created_date, updated_date, created_by, latest_updated_by
+          SELECT id, "legacyClientId", "companyId", "customCompanyName", "companyName", title, description, "todoDate", "completionStatus", status, "completedAt", completed_by, created_date, updated_date, created_by, latest_updated_by
           FROM filtered
           WHERE raw_todo_date > ${referenceDate}
           ORDER BY raw_todo_date ASC, "completionStatus" ASC, raw_created_date DESC, id DESC
@@ -279,7 +284,7 @@ export async function listWorksSections(params: {
       ), '[]'::json) AS upcoming_items,
       COALESCE((
         SELECT json_agg(p) FROM (
-          SELECT id, "legacyClientId", "companyId", "companyName", title, description, "todoDate", "completionStatus", status, "completedAt", completed_by, created_date, updated_date, created_by, latest_updated_by
+          SELECT id, "legacyClientId", "companyId", "customCompanyName", "companyName", title, description, "todoDate", "completionStatus", status, "completedAt", completed_by, created_date, updated_date, created_by, latest_updated_by
           FROM filtered
           WHERE raw_todo_date < ${referenceDate}
           ORDER BY raw_todo_date DESC, "completionStatus" ASC, raw_created_date DESC, id DESC
@@ -310,7 +315,8 @@ export async function getWorkById(workId: string) {
   interface WorkDetailRow {
     id: string;
     legacy_client_id: string | null;
-    company_id: string;
+    company_id: string | null;
+    custom_company_name: string | null;
     company_name: string;
     title: string | null;
     description: string;
@@ -344,7 +350,8 @@ export async function getWorkById(workId: string) {
       w.id,
       w.legacy_client_id,
       w.company_id,
-      c.name AS company_name,
+      w.custom_company_name,
+      COALESCE(c.name, w.custom_company_name, '') AS company_name,
       w.title,
       w.description,
       w.todo_date,
@@ -378,10 +385,10 @@ export async function getWorkById(workId: string) {
         WHERE h.work_id = w.id
       ), '[]'::json) AS history
     FROM works w
-    INNER JOIN companies c ON c.id = w.company_id
+    LEFT JOIN companies c ON c.id = w.company_id
     WHERE w.id = ${workId}::uuid
       AND w.is_deleted = false
-      AND c.is_deleted = false
+      AND (w.company_id IS NULL OR c.is_deleted = false)
     LIMIT 1
   `;
 
@@ -395,7 +402,8 @@ export async function getWorkById(workId: string) {
   return {
     id: row.id,
     legacyClientId: row.legacy_client_id ?? null,
-    companyId: row.company_id,
+    companyId: row.company_id ?? null,
+    customCompanyName: row.custom_company_name ?? null,
     companyName: row.company_name,
     title: row.title ?? null,
     description: row.description,
@@ -417,25 +425,57 @@ export async function getWorkById(workId: string) {
   };
 }
 
+async function resolveWorkCompanyTarget(data: {
+  companyId?: string | null;
+  customCompanyName?: string | null;
+}): Promise<{
+  companyId: string | null;
+  customCompanyName: string | null;
+  companyName: string;
+}> {
+  const cid = (data.companyId ?? "").trim();
+  if (cid) {
+    const company = await prisma.company.findFirst({
+      where: { id: cid, isDeleted: false },
+      select: { id: true, name: true },
+    });
+    if (!company) {
+      throw new NotFoundError(
+        "Company not found. Please add the company in Company Management first."
+      );
+    }
+    return {
+      companyId: company.id,
+      customCompanyName: null,
+      companyName: company.name,
+    };
+  }
+
+  const customName = (data.customCompanyName ?? "").trim();
+  if (!customName) {
+    throw new BadRequestError(
+      "Please select a registered company or enter a company/individual name."
+    );
+  }
+  return {
+    companyId: null,
+    customCompanyName: customName,
+    companyName: customName,
+  };
+}
+
 export async function createWork(
   actor: { id: string; email: string },
   data: {
-    companyId: string;
+    companyId?: string | null;
+    customCompanyName?: string | null;
     title: string;
     description: string;
     todoDate: string;
   },
   ipAddress?: string
 ) {
-  const company = await prisma.company.findFirst({
-    where: { id: data.companyId, isDeleted: false },
-    select: { id: true, name: true },
-  });
-  if (!company) {
-    throw new NotFoundError(
-      "Company not found. Please add the company in Company Management first."
-    );
-  }
+  const target = await resolveWorkCompanyTarget(data);
 
   const todoDate = parseDateOnly(data.todoDate);
   const title = data.title.trim();
@@ -444,7 +484,8 @@ export async function createWork(
   const created = await prisma.$transaction(async (tx) => {
     const work = await tx.work.create({
       data: {
-        companyId: company.id,
+        companyId: target.companyId,
+        customCompanyName: target.customCompanyName,
         title,
         description,
         todoDate,
@@ -467,8 +508,9 @@ export async function createWork(
           newValues: {
             title: work.title,
             description: work.description,
-            companyId: company.id,
-            companyName: company.name,
+            companyId: target.companyId,
+            customCompanyName: target.customCompanyName,
+            companyName: target.companyName,
             todoDate: data.todoDate,
             completionStatus: work.completionStatus,
             status: work.status,
@@ -488,8 +530,9 @@ export async function createWork(
           entityId: work.id,
           newValues: {
             title: work.title,
-            companyId: company.id,
-            companyName: company.name,
+            companyId: target.companyId,
+            customCompanyName: target.customCompanyName,
+            companyName: target.companyName,
             todoDate: data.todoDate,
           },
           ipAddress,
@@ -508,7 +551,8 @@ export async function updateWork(
   actor: { id: string; email: string },
   workId: string,
   data: {
-    companyId: string;
+    companyId?: string | null;
+    customCompanyName?: string | null;
     title: string;
     description: string;
     todoDate: string;
@@ -523,20 +567,18 @@ export async function updateWork(
     throw new NotFoundError("Work not found");
   }
 
-  const targetCompany = await prisma.company.findFirst({
-    where: { id: data.companyId, isDeleted: false },
-    select: { id: true, name: true },
-  });
-  if (!targetCompany) {
-    throw new NotFoundError("Company not found");
-  }
+  const target = await resolveWorkCompanyTarget(data);
 
   const nextTitle = data.title.trim();
   const nextDescription = data.description.trim();
   const prevDateStr = formatDateOnly(existing.todoDate);
+  const prevCompanyName =
+    existing.company?.name ?? existing.customCompanyName ?? "";
   const titleChanged = (existing.title ?? null) !== nextTitle;
   const descriptionChanged = existing.description !== nextDescription;
-  const companyChanged = existing.companyId !== targetCompany.id;
+  const companyChanged =
+    (existing.companyId ?? null) !== target.companyId ||
+    (existing.customCompanyName ?? null) !== target.customCompanyName;
   const dateChanged = prevDateStr !== data.todoDate;
 
   if (!titleChanged && !descriptionChanged && !companyChanged && !dateChanged) {
@@ -554,12 +596,14 @@ export async function updateWork(
       action: "COMPANY_CHANGED",
       actionDescription: "Changed assigned company.",
       oldValues: {
-        companyId: existing.companyId,
-        companyName: existing.company.name,
+        companyId: existing.companyId ?? null,
+        customCompanyName: existing.customCompanyName ?? null,
+        companyName: prevCompanyName,
       },
       newValues: {
-        companyId: targetCompany.id,
-        companyName: targetCompany.name,
+        companyId: target.companyId,
+        customCompanyName: target.customCompanyName,
+        companyName: target.companyName,
       },
       performedByAdminId: actor.id,
       performedByEmail: actor.email,
@@ -618,7 +662,8 @@ export async function updateWork(
     const work = await tx.work.update({
       where: { id: workId },
       data: {
-        companyId: targetCompany.id,
+        companyId: target.companyId,
+        customCompanyName: target.customCompanyName,
         title: nextTitle,
         description: nextDescription,
         todoDate,
@@ -628,15 +673,17 @@ export async function updateWork(
     });
 
     const oldValues = {
-      companyId: existing.companyId,
-      companyName: existing.company.name,
+      companyId: existing.companyId ?? null,
+      customCompanyName: existing.customCompanyName ?? null,
+      companyName: prevCompanyName,
       title: existing.title ?? null,
       description: existing.description,
       todoDate: prevDateStr,
     };
     const newValues = {
-      companyId: targetCompany.id,
-      companyName: targetCompany.name,
+      companyId: target.companyId,
+      customCompanyName: target.customCompanyName,
+      companyName: target.companyName,
       title: work.title,
       description: work.description,
       todoDate: data.todoDate,
@@ -671,7 +718,11 @@ export async function completeWork(
   ipAddress?: string
 ) {
   const existing = await prisma.work.findFirst({
-    where: { id: workId, isDeleted: false, company: { isDeleted: false } },
+    where: {
+      id: workId,
+      isDeleted: false,
+      OR: [{ companyId: null }, { company: { isDeleted: false } }],
+    },
     include: { company: { select: { id: true, name: true } } },
   });
   if (!existing) {
@@ -756,7 +807,11 @@ export async function updateWorkStatus(
   ipAddress?: string
 ) {
   const existing = await prisma.work.findFirst({
-    where: { id: workId, isDeleted: false, company: { isDeleted: false } },
+    where: {
+      id: workId,
+      isDeleted: false,
+      OR: [{ companyId: null }, { company: { isDeleted: false } }],
+    },
     include: { company: { select: { id: true, name: true } } },
   });
   if (!existing) {

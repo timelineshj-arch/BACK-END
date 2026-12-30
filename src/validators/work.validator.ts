@@ -52,8 +52,20 @@ export const listWorksSectionsQuerySchema = z.object({
   previousLimit: z.coerce.number().int().min(1).max(200).optional().default(50),
 });
 
-export const createWorkSchema = z.object({
-  companyId: z.string().uuid("Please select a valid company"),
+const workBaseFields = {
+  companyId: z
+    .string()
+    .uuid("Please select a valid company")
+    .nullable()
+    .optional()
+    .or(z.literal("")),
+  customCompanyName: z
+    .string()
+    .trim()
+    .max(250, "Company or individual name must be at most 250 characters")
+    .nullable()
+    .optional()
+    .or(z.literal("")),
   title: z
     .string()
     .trim()
@@ -65,22 +77,38 @@ export const createWorkSchema = z.object({
     .min(1, "Work description is required")
     .max(4000, "Work description is too long"),
   todoDate: isoDateRequired,
-});
+};
 
-export const updateWorkSchema = z.object({
-  companyId: z.string().uuid("Please select a valid company"),
-  title: z
-    .string()
-    .trim()
-    .min(1, "Work title is required")
-    .max(250, "Work title must be at most 250 characters"),
-  description: z
-    .string()
-    .trim()
-    .min(1, "Work description is required")
-    .max(4000),
-  todoDate: isoDateRequired,
-});
+function validateWorkCompanyAssignment(
+  val: { companyId?: string | null; customCompanyName?: string | null },
+  ctx: z.RefinementCtx
+) {
+  const cid = (val.companyId ?? "").trim();
+  const custom = (val.customCompanyName ?? "").trim();
+  if (!cid && !custom) {
+    if (val.companyId === null || val.customCompanyName !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["customCompanyName"],
+        message: "Please enter a company name or individual name",
+      });
+    } else {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["companyId"],
+        message: "Please select a company or choose Other",
+      });
+    }
+  }
+}
+
+export const createWorkSchema = z
+  .object(workBaseFields)
+  .superRefine(validateWorkCompanyAssignment);
+
+export const updateWorkSchema = z
+  .object(workBaseFields)
+  .superRefine(validateWorkCompanyAssignment);
 
 export const updateWorkStatusSchema = z.object({
   status: z.nativeEnum(WorkStatus),

@@ -176,8 +176,9 @@ export function serializeWork(
   return {
     id: work.id,
     legacyClientId: work.legacyClientId ?? null,
-    companyId: work.companyId,
-    companyName: work.company?.name ?? "",
+    companyId: work.companyId ?? null,
+    customCompanyName: work.customCompanyName ?? null,
+    companyName: work.company?.name ?? work.customCompanyName ?? "",
     title: work.title ?? null,
     description: work.description,
     todoDate: formatDateOnly(work.todoDate)!,
